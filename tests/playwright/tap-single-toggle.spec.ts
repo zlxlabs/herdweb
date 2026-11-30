@@ -28,12 +28,13 @@ test('one native tap toggles once even when overdue timers run before the compat
 		// and click in one native task, so a busy loop alone need not let due
 		// timers run. Drain timeouts scheduled by this touchend at mousedown;
 		// the browser still delivers the original trusted click unchanged.
-		const schedule = window.setTimeout.bind(window)
+		const timerHost: Window = window
+		const schedule = timerHost.setTimeout.bind(timerHost)
 		const due: { at: number; run: () => void }[] = []
 		window.addEventListener(
 			'touchend',
 			() => {
-				window.setTimeout = (callback, delay = 0, ...args) => {
+				timerHost.setTimeout = (callback, delay = 0, ...args) => {
 					const id = schedule(callback, delay, ...args)
 					if (typeof callback === 'function') {
 						due.push({
@@ -52,7 +53,7 @@ test('one native tap toggles once even when overdue timers run before the compat
 		window.addEventListener(
 			'mousedown',
 			() => {
-				window.setTimeout = schedule
+				timerHost.setTimeout = schedule
 				const until = performance.now() + 450
 				while (performance.now() < until) {
 					/* block the main thread */

@@ -27,7 +27,7 @@ function setupScreen() {
 		() => false,
 	)
 	const touch = (identifier: number, clientX: number, clientY: number): Touch =>
-		({ identifier, clientX, clientY, target: screen }) as Touch
+		new Touch({ identifier, clientX, clientY, target: screen })
 	const dispatch = (type: string, touches: Touch[]) =>
 		screen.dispatchEvent(new TouchEvent(type, { touches, bubbles: true, cancelable: true }))
 	return { term, lock, touch, dispatch }

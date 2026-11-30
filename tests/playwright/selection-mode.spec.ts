@@ -159,14 +159,15 @@ test('positions the snapshot at the first visible xterm row, including scrollbac
 			const scroller = document.querySelector('#terminal .xterm-scrollable-element')
 			if (!row || !scroller) throw new Error('missing real xterm DOM renderer')
 			const height = row.getBoundingClientRect().height
-			// xterm's scrollbar scales these standard pixel WheelEvents by 50/40.
-			scroller.dispatchEvent(
-				new WheelEvent('wheel', {
-					deltaY: viewportY === 0 ? -100_000 : (viewportY * height * 40) / 50,
-					bubbles: true,
-					cancelable: true,
-				}),
-			)
+			// xterm's scrollbar scales standard pixel WheelEvents by 50/40.
+			const wheel = new WheelEvent('wheel', {
+				deltaY: viewportY === 0 ? -100_000 : (viewportY * height * 40) / 50,
+				bubbles: true,
+				cancelable: true,
+			})
+			// Chromium includes a zero legacy delta on synthetic events; use only deltaY.
+			Object.defineProperty(wheel, 'wheelDeltaY', { value: undefined })
+			scroller.dispatchEvent(wheel)
 			return height
 		}, viewportY)
 		expect(rowHeight).toBeGreaterThan(0)

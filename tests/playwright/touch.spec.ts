@@ -127,19 +127,20 @@ test('synthesised click from tap() hits backdrop (regression guard)', async ({ p
 
 	const toggle = page.locator('#wt-toolbar button', { hasText: '☰' })
 	await toggle.tap()
-	const clicks = () => page.evaluate(
-		() =>
-			(
-				window as unknown as {
-					__synthesisedClicks: {
-						isTrusted: boolean
-						targetId: string
-						targetTag: string
-						elementIdAtPoint: string
-					}[]
-				}
-			).__synthesisedClicks,
-	)
+	const clicks = () =>
+		page.evaluate(
+			() =>
+				(
+					window as unknown as {
+						__synthesisedClicks: {
+							isTrusted: boolean
+							targetId: string
+							targetTag: string
+							elementIdAtPoint: string
+						}[]
+					}
+				).__synthesisedClicks,
+		)
 	await expect.poll(clicks).not.toHaveLength(0)
 	const [click] = await clicks()
 	// The first compatibility click must be trusted and over the backdrop.
