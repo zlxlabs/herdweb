@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { bundleClientAssets } from '../build'
 import { defineConfig } from '../src/config'
 import { createAsrPreview } from '../src/controls/asr-preview'
+import { createHookRegistry } from '../src/hooks/registry'
+import { init } from '../src/index'
+import { mockTerminal } from './fixtures'
 
 const oldKey = 'herdweb:composer:v1:/'
 const draft = '{ "version": 1, "draft": "迁移原稿", "pending": null }'
@@ -14,6 +17,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+	window.dispatchEvent(new Event('beforeunload'))
+	vi.unstubAllGlobals()
 	vi.restoreAllMocks()
 	GlobalRegistrator.unregister()
 })
@@ -35,15 +40,71 @@ test('the built projection migrates old draft JSON to the configured default tar
 	expect(localStorage.getItem(`${oldKey}:undefined`)).toBeNull()
 })
 
+test('mobile overlay keeps its controls when the composer has no migration target', async () => {
+	vi.stubGlobal('isSecureContext', true)
+	vi.stubGlobal('AudioContext', class {})
+	vi.stubGlobal('AudioWorkletNode', class {})
+	Object.defineProperty(navigator, 'mediaDevices', {
+		configurable: true,
+		value: { getUserMedia: vi.fn() },
+	})
+	Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 1 })
+	Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: Promise.resolve() } })
+	window.term = mockTerminal()
+	const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+	const overlayReady = vi.fn()
+	const hooks = createHookRegistry()
+	hooks.on('overlayReady', overlayReady)
+	const config = defineConfig({ asr: { enabled: true } })
+	init({ ...config, targetCount: config.targets.length, defaultTargetId: '' }, hooks)
+
+	await vi.waitFor(() => expect(overlayReady).toHaveBeenCalledOnce())
+	for (const id of ['wt-toolbar', 'wt-drawer', 'wt-dpad']) {
+		expect(document.getElementById(id)).not.toBeNull()
+	}
+	const voiceEntry = document.querySelector<HTMLButtonElement>(
+		'#wt-toolbar [data-herdweb-action="voice-input"]',
+	)
+	expect(voiceEntry).not.toBeNull()
+	voiceEntry?.click()
+	const composer = document.getElementById('wt-asr-composer')
+	expect(composer?.getAttribute('aria-hidden')).toBe('false')
+	const message = composer?.querySelector('.wt-asr-composer-message')
+	expect(message?.textContent).toBe('Draft is not protected on this device.')
+	composer?.querySelector<HTMLButtonElement>('.wt-asr-composer-close')?.click()
+	expect(composer?.getAttribute('aria-hidden')).toBe('true')
+	voiceEntry?.click()
+	expect(composer?.getAttribute('aria-hidden')).toBe('false')
+	expect(message?.textContent).toBe('Draft is not protected on this device.')
+	expect(error).toHaveBeenCalledWith(
+		'herdweb: composer draft storage unavailable',
+		new Error(`composer-migration-target-missing: defaultTargetId for ${oldKey}`),
+	)
+	expect(localStorage.getItem(oldKey)).toBe(draft)
+	expect(localStorage.getItem(`${oldKey}:`)).toBeNull()
+})
+
 test.each([{}, { defaultTargetId: '' }])(
-	'migration fails fast with invalid target options %j',
+	'migration reports invalid target options %j without touching the old draft',
 	(options) => {
-		expect(() => Reflect.apply(createAsrPreview, undefined, [options])).toThrow(
-			'composer-migration-target-missing: defaultTargetId for herdweb:composer:v1:/',
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+		const composer: ReturnType<typeof createAsrPreview> = Reflect.apply(createAsrPreview, undefined, [
+			options,
+		])
+		expect(composer.message.textContent).toBe('Draft is not protected on this device.')
+		expect(composer.input.disabled).toBe(true)
+		expect(composer.setPending(null)).toBe(false)
+		composer.setTarget('work')
+		expect(composer.input.disabled).toBe(false)
+		expect(composer.message.textContent).toBe('')
+		expect(error).toHaveBeenCalledWith(
+			'herdweb: composer draft storage unavailable',
+			new Error(`composer-migration-target-missing: defaultTargetId for ${oldKey}`),
 		)
 		expect(localStorage.getItem(oldKey)).toBe(draft)
 		expect(localStorage.getItem(`${oldKey}:undefined`)).toBeNull()
 		expect(localStorage.getItem(`${oldKey}:`)).toBeNull()
+		expect(localStorage.getItem(`${oldKey}:work`)).toBeNull()
 	},
 )
 

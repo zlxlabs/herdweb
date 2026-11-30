@@ -184,11 +184,6 @@ function createMicIcon(): SVGSVGElement {
 
 /** Create the two-layer voice composer; opening it never focuses or starts ASR. */
 export function createAsrPreview(options: { readonly defaultTargetId: string }): AsrPreview {
-	if (!options.defaultTargetId?.trim()) {
-		throw new Error(
-			`composer-migration-target-missing: defaultTargetId for ${singleTargetStorageKey()}`,
-		)
-	}
 	const element = el('div', {
 		id: 'wt-asr-composer',
 		role: 'dialog',
@@ -248,7 +243,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	let pendingPartial: string | undefined
 	let partialFrame: number | undefined
 	let storageFailureShown = false
-	let currentTargetId = options.defaultTargetId
+	let currentTargetId = options.defaultTargetId?.trim() ? options.defaultTargetId : undefined
 	const openChangeHandlers = new Set<(open: boolean) => void>()
 	const heightChangeHandlers = new Set<() => void>()
 	let inputHeight = ''
@@ -272,7 +267,15 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	try {
-		migrateComposerStorageIfNeeded(window.localStorage, options.defaultTargetId)
+		if (currentTargetId === undefined) {
+			input.disabled = true
+			micButton.disabled = true
+			sendButton.disabled = true
+			throw new Error(
+				`composer-migration-target-missing: defaultTargetId for ${singleTargetStorageKey()}`,
+			)
+		}
+		migrateComposerStorageIfNeeded(window.localStorage, currentTargetId)
 	} catch (error) {
 		showStorageFailure(error)
 	}
@@ -286,11 +289,11 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		} else {
 			message.dataset.submissionStatus = status
 		}
-		message.textContent = text
+		message.textContent = currentTargetId === undefined ? DRAFT_STORAGE_FAILURE : text
 	}
 
 	function setSubmissionControls(status: 'pending' | 'unknown' | 'rejected' | null): void {
-		sendButton.disabled = status !== null
+		sendButton.disabled = currentTargetId === undefined || status !== null
 		retryButton.hidden = status !== 'unknown'
 		retryButton.disabled = status !== 'unknown'
 		abandonButton.hidden = status !== 'unknown' && status !== 'rejected'
@@ -332,7 +335,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function persistDraft(draft: string): void {
-		persistDraftFor(currentTargetId, draft)
+		if (currentTargetId !== undefined) persistDraftFor(currentTargetId, draft)
 	}
 
 	input.addEventListener('input', () => {
@@ -398,12 +401,13 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function getPending(): ComposerPending | null {
+		if (currentTargetId === undefined) return null
 		const stored = readComposerStore(currentTargetId)
 		return stored.kind === 'valid' ? stored.value.pending : null
 	}
 
 	function setPending(pending: ComposerPending | null): boolean {
-		return persistComposer(currentTargetId, input.value, pending)
+		return currentTargetId !== undefined && persistComposer(currentTargetId, input.value, pending)
 	}
 
 	function resetDraft(): void {
@@ -420,7 +424,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function restoreDraft(): void {
-		if (input.value) return
+		if (currentTargetId === undefined || input.value) return
 		const stored = readComposerStore(currentTargetId)
 		if (stored.kind === 'invalid') {
 			showRestoreFailure()
@@ -436,9 +440,15 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function setTarget(nextTargetId: string): void {
-		if (nextTargetId === currentTargetId) return
+		if (!nextTargetId.trim() || nextTargetId === currentTargetId) return
 		storageFailureShown = false
-		persistDraftFor(currentTargetId, input.value)
+		if (currentTargetId === undefined) {
+			input.disabled = false
+			micButton.disabled = false
+			sendButton.disabled = false
+		} else {
+			persistDraftFor(currentTargetId, input.value)
+		}
 		const outgoingFailed = storageFailureShown
 		currentTargetId = nextTargetId
 		storageFailureShown = false
