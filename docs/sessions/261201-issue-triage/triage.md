@@ -181,3 +181,4 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - 05:00 R249c 原生 codex 重审完成（读码为主、不本地跑子进程测试，未再触发内容过滤）→ 阻断 P2 → K1 resume。K5 resume 中途范围申请 seq1/2（3 个测试夹具标 isTrusted）已批。
 - 05:20 K5 resume 交付（b791e8a+0cdb952，tap.ts 两行）→ 复审 R252b；K2 resume 交付（d8da5bf）→ 复审 R251b；K4 resume 交付（c6aa816）→ 复审 R253b。grok-pi 参考审（R249b）结论「可合并」，与原生 codex R249c 阻断分歧（同一 v1 default 问题，grok 判可接受）；以 codex 为准。R249b 另证 `serve document route` 三例在 base/head 均通过，非 #249 引入。
 - 流程摩擦（待收尾汇总）：K4 resume 预检显示 `would_dispatch:codex-pi-sol`，实际由 `cursor-pi` 执行（容量降级），与简报「实现卡显式 codex-pi-sol」不一致；`delegate resume` 未提供 `--executor` 固定时会自动降级。
+- 05:45 R251b（K2）复审通过 → #251 ready。R252b（K5）复审通过（P3：空格键按下/抬起间插入无补发 click 的触摸可吞抬键激活，非阻断）。按「K0/K5 互锁」方案：主脑在临时 worktree 将 `card/hw-261201-k0-gate`（12921700）无冲突合入 K5 分支，head `7853929ba53728f2f80bb8554b3d12b15a5fe55f`，#252 标 ready、正文注明含 #250，挂 ci-watch。K7a resume 交付（37134ca，复用 failConnection）→ 复审 R256b。
