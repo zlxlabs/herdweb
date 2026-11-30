@@ -64,10 +64,14 @@ afterEach(() => {
 	vi.unstubAllGlobals()
 })
 
-function openAttachment() {
+function openSocket(): FakeSocket {
 	const socket = sockets.at(-1)
 	if (!socket) throw new Error('No WebSocket connection attempt')
 	socket.open()
+	return socket
+}
+
+function announceTarget(socket: FakeSocket) {
 	socket.receive({ type: 'server-ready', protocol: 2 })
 	socket.receive({
 		type: 'targets',
@@ -83,10 +87,10 @@ function openAttachment() {
 	const attach = parseClientMessage(socket.sent.at(-1) ?? '')
 	if (attach?.type !== 'attach-target') throw new Error('No attach-target request')
 	expect(attach).toMatchObject({ targetId: 'default', cols: 80, rows: 24 })
-	return { socket, requestId: attach.requestId, targetId: attach.targetId }
+	return { requestId: attach.requestId, targetId: attach.targetId }
 }
 
-test('only a recoverable visible attach rejection automatically reconnects', async () => {
+test('only a recoverable visible rejection closes the socket and automatically reattaches once', async () => {
 	vi.useFakeTimers()
 	vi.stubGlobal('WebSocket', FakeSocket)
 	vi.stubGlobal('__herdwebBasePath', '/')
@@ -100,38 +104,26 @@ test('only a recoverable visible attach rejection automatically reconnects', asy
 	document.body.innerHTML = '<div id="terminal"></div>'
 	await import('../src/client-entry')
 
-	for (const reason of ['unknown-target', 'target-start-failed', 'protocol-violation'] as const) {
-		const { socket, ...request } = openAttachment()
-		if (reason === 'protocol-violation') {
-			visibility.mockReturnValue('hidden')
-			document.dispatchEvent(new Event('visibilitychange'))
-		}
-		if (reason === 'target-start-failed') {
-			socket.receive({ type: 'attach-started', ...request, attachmentId: 'failed-attachment' })
-		}
-		const timerCount = vi.getTimerCount()
-		socket.receive({ type: 'attach-rejected', ...request, reason })
-		expect(window.term?.getConnectionStatus()).toMatchObject({
-			state: 'disconnected',
-			lastFailureReason: 'protocol-error',
-		})
-		expect(window.term?.getAttachmentId?.()).toBeNull()
-		expect(vi.getTimerCount()).toBe(timerCount - Number(reason === 'target-start-failed'))
-		await vi.advanceTimersByTimeAsync(1_000)
-		expect(sockets.at(-1)).toBe(socket)
-		if (reason === 'protocol-violation') {
-			visibility.mockRestore()
-			document.dispatchEvent(new Event('visibilitychange'))
-		} else window.term?.requestReconnect()
-		await vi.advanceTimersByTimeAsync(0)
-	}
-
-	const { socket, ...request } = openAttachment()
+	const socket = openSocket()
+	const request = announceTarget(socket)
+	const socketCount = sockets.length
+	const sentBeforeRejection = socket.sent.length
 	socket.receive({ type: 'attach-rejected', ...request, reason: 'protocol-violation' })
 	expect(window.term?.getConnectionStatus().state).toBe('reconnecting')
-	await vi.advanceTimersByTimeAsync(1_000)
-	expect(sockets.at(-1)).not.toBe(socket)
-	const { socket: retrySocket, ...retry } = openAttachment()
+	expect.soft(socket.readyState, 'close the original socket before backoff').toBe(FakeSocket.CLOSED)
+	await vi.advanceTimersByTimeAsync(500)
+	window.__herdwebResize?.()
+	expect
+		.soft(socket.sent, 'resize must not send on the rejected socket')
+		.toHaveLength(sentBeforeRejection)
+	expect(sockets).toHaveLength(socketCount)
+	await vi.advanceTimersByTimeAsync(500)
+	expect(sockets).toHaveLength(socketCount + 1)
+	const retrySocket = openSocket()
+	expect(retrySocket).not.toBe(socket)
+	expect.soft(retrySocket.sent, 'do not attach before targets').toHaveLength(0)
+	const retry = announceTarget(retrySocket)
+	expect.soft(retrySocket.sent, 'send exactly one attach-target after targets').toHaveLength(1)
 	expect(retry.requestId).not.toBe(request.requestId)
 	const attachmentId = 'retry-attachment'
 	retrySocket.receive({ type: 'attach-started', ...retry, attachmentId })
@@ -150,10 +142,46 @@ test('only a recoverable visible attach rejection automatically reconnects', asy
 	retrySocket.receive({ type: 'attach-committed', ...retry, attachmentId })
 	expect(window.term?.getConnectionStatus().state).toBe('synced')
 	expect(window.term?.isConnected()).toBe(true)
+	// The original socket's close event must not cause another reconnect.
+	await vi.advanceTimersByTimeAsync(4_000)
+	expect(sockets).toHaveLength(socketCount + 1)
+	expect(retrySocket.readyState).toBe(FakeSocket.OPEN)
+	expect(window.term?.getConnectionStatus().state).toBe('synced')
 
 	window.term?.requestReconnect()
 	await vi.advanceTimersByTimeAsync(0)
-	const { socket: endedSocket, ...ended } = openAttachment()
+	for (const reason of ['unknown-target', 'target-start-failed', 'protocol-violation'] as const) {
+		const socket = openSocket()
+		const request = announceTarget(socket)
+		const hidden = reason === 'protocol-violation'
+		if (hidden) {
+			visibility.mockReturnValue('hidden')
+			document.dispatchEvent(new Event('visibilitychange'))
+		}
+		if (reason === 'target-start-failed') {
+			socket.receive({ type: 'attach-started', ...request, attachmentId: 'failed-attachment' })
+		}
+		const timerCount = vi.getTimerCount()
+		socket.receive({ type: 'attach-rejected', ...request, reason })
+		expect(window.term?.getConnectionStatus()).toMatchObject({
+			state: 'disconnected',
+			lastFailureReason: 'protocol-error',
+		})
+		expect(window.term?.getAttachmentId?.()).toBeNull()
+		expect(vi.getTimerCount()).toBe(
+			hidden ? 0 : timerCount - Number(reason === 'target-start-failed'),
+		)
+		await vi.advanceTimersByTimeAsync(1_000)
+		expect(sockets.at(-1)).toBe(socket)
+		if (hidden) {
+			visibility.mockRestore()
+			document.dispatchEvent(new Event('visibilitychange'))
+		} else window.term?.requestReconnect()
+		await vi.advanceTimersByTimeAsync(0)
+	}
+
+	const endedSocket = openSocket()
+	const ended = announceTarget(endedSocket)
 	endedSocket.receive({ type: 'attach-started', ...ended, attachmentId: 'ended-attachment' })
 	endedSocket.receive({ type: 'attach-rejected', ...ended, reason: 'target-process-exited' })
 	expect(window.term?.getConnectionStatus().state).toBe('disconnected')

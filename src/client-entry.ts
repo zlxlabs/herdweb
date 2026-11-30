@@ -987,14 +987,14 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 				if (attachRequestId !== message.requestId || targetId !== message.targetId) return
 				if (message.reason === 'target-process-exited') {
 					enterTargetEnded()
-					return
+				} else if (message.reason === 'protocol-violation') {
+					failConnection(myEpoch, 'protocol-error')
+				} else {
+					clearTimer(snapshotDeadlineTimer)
+					snapshotDeadlineTimer = undefined
+					attachmentId = null
+					setConnectionStatus('disconnected', 'protocol-error')
 				}
-				clearTimer(snapshotDeadlineTimer)
-				snapshotDeadlineTimer = undefined
-				attachmentId = null
-				setConnectionStatus('disconnected', 'protocol-error')
-				// A new socket clears request-ID conflicts; it cannot fix an unknown or failed target.
-				if (message.reason === 'protocol-violation') scheduleReconnect()
 				return
 			case 'snapshot-failed':
 				if (attachRequestId === message.requestId && attachmentId === message.attachmentId)
