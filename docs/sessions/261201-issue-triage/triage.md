@@ -185,3 +185,6 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - 06:10 #252 门禁主审两条 finding（blocker `test_integrity.ci_omits_webkit`、major `correctness.pinch_persistence_skipped_after_lock_reset`）均以 gate_disposition refuted 回执（反证：ci.yml 装 webkit 跑 ci-check；finishPinch 为 capture 监听 + 同 head 测试）→ gate/gate attempt 3 success（disposition accepted）→ with-merge-lease 合并 **#252 → main 08ecc2722373b3040193313f6f8329c295c8e842**（含 K0；#250 被 GitHub 自动判为 merged）。记分卡已自动记。
 - R256b（K7a 第 2 轮复审）残留 P2（目标重启后 UUID 碰撞才触发）主脑裁定非阻断（真实不可达，低于 personal 档 P1 线），记 #245 → #256 ready。
 - #254/#255/#251/#256 update-branch（merge 主干）拿新 gate-quality，挂 ci-watch。K4 第 2 轮 resume 首次误用非叶 dispatch id（resume_non_leaf），改用叶 dlg-20261130-200440-9bcd8c 重派，钉 codex-pi-sol。
+- 06:50 **#251（K2）合入 main 76fc7b41e7c840693ce00ff961cc986553756dcb**（门禁主审 major `drop-final-outside-waiting-state` 以基线同守卫反证 refuted）；**#254（K3）合入 main f78c03e5731e183fa2e7a1ddec1cb80053c8a828**（check 首跑 weak-network.spec:140 webkit flaky，新签名先登记 #225 后重跑 1 次通过）。#249 K1 复审 R249d 通过 → ready。
+- 流程摩擦：06:15 一次性对 5 张 PR update-branch，5 份 gate / quality 同时压在自托管 runner 上 → #255 两个子进程测试 10s/15s 超时、#256 三条 chromium flaky。改为一次只推进一张。ci-watch `--rerun --failed` 因 skipped 上游拒绝，改用 update-branch 触发整轮。
+- K5 合入后 webkit dpad 长按（dpad.spec:117/:133）仍复发 → 重开 **K8**（取证定位根因再修，禁等待/重试/page.clock），已派 codex-pi-sol。K2 合入后写 **K7b**（#246 + R251 P2 composer 迁移隔离），已派。
