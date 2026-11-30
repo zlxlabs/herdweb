@@ -103,7 +103,7 @@ function legacyConfigNames(): readonly string[] {
 }
 
 function legacyConfigDir(): string {
-	return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), LEGACY_CONFIG_APP)
+	return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), LEGACY_CONFIG_APP)
 }
 
 function isLegacyConfigPath(path: string): boolean {
@@ -194,7 +194,7 @@ function discoverConfigPath(): { path: string; usedLegacy: boolean } | undefined
 	const searchPlans: ReadonlyArray<{ dir: string; names: readonly string[]; legacy: boolean }> = [
 		{ dir: process.cwd(), names: herdwebNames, legacy: false },
 		{
-			dir: join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'herdweb'),
+			dir: join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'herdweb'),
 			names: herdwebNames,
 			legacy: false,
 		},

@@ -5,7 +5,7 @@ import {
 	suppressSynthesisedMouse,
 } from '../controls/keyboard-controller'
 import type { HookRegistry } from '../hooks/registry'
-import type { ControlButton, HerdwebConfig, XTerminal } from '../types'
+import type { ClientConfig, ControlButton, XTerminal } from '../types'
 import { el } from '../util/dom'
 import { haptic } from '../util/haptic'
 import { conditionalFocus, isKeyboardOpen } from '../util/keyboard'
@@ -26,7 +26,7 @@ export function createDrawer(
 	buttons: readonly ControlButton[],
 	config: {
 		readonly hooks: HookRegistry
-		readonly appConfig: HerdwebConfig
+		readonly appConfig: ClientConfig
 		readonly actions?: ActionRegistry
 		readonly toggleCtrlModifier?: () => void
 		readonly openComboPicker?: (options: {

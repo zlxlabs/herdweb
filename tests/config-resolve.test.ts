@@ -1,3 +1,9 @@
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, test } from 'vitest'
 import { resolveButtonArray } from '../src/config-resolve'
 import type { ControlButton } from '../src/types'
@@ -56,3 +62,52 @@ describe('resolveButtonArray', () => {
 		expect(result).toEqual([A, B2, C])
 	})
 })
+
+test.each(['herdweb', 're' + 'mobi'])(
+	'discovers %s config with empty, unset, and explicit XDG_CONFIG_HOME',
+	(app) => {
+		const root = mkdtempSync(join(tmpdir(), 'herdweb-xdg-'))
+		const cwd = join(root, 'cwd')
+		const home = join(root, 'home')
+		const xdg = join(root, 'xdg')
+		const cli = join(import.meta.dirname, '..', 'cli.ts')
+		const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href
+		try {
+			// Each config identifies itself and stops before the CLI can start a server.
+			for (const [dir, marker] of [
+				[join(home, '.config'), 'fixture: home config'],
+				[xdg, 'fixture: explicit XDG config'],
+				[cwd, 'fixture: unexpected relative XDG config'],
+			] as const) {
+				const configDir = join(dir, app)
+				mkdirSync(configDir, { recursive: true })
+				writeFileSync(
+					join(configDir, `${app}.config.ts`),
+					`throw new Error(${JSON.stringify(marker)})`,
+				)
+			}
+
+			for (const [value, expected] of [
+				[undefined, 'fixture: home config'],
+				[xdg, 'fixture: explicit XDG config'],
+				['', 'fixture: home config'],
+			] as const) {
+				const result = spawnSync(process.execPath, ['--import', loader, cli, 'serve'], {
+					cwd,
+					env: {
+						HOME: home,
+						USERPROFILE: home,
+						...(value === undefined ? {} : { XDG_CONFIG_HOME: value }),
+					},
+					encoding: 'utf8',
+					timeout: 10_000,
+				})
+				expect(result.error).toBeUndefined()
+				expect(result.status).toBe(1)
+				expect(result.stderr).toContain(`Error: ${expected}`)
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true })
+		}
+	},
+)

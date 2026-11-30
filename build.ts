@@ -73,6 +73,7 @@ function projectClientConfig(config: HerdwebConfig): ClientConfigProjection {
 			autoEnter: config.asr.autoEnter,
 		},
 		targetMode: config.targetMode,
+		defaultTargetId: config.defaultTargetId,
 		targetCount: config.targets.length,
 	}
 }
