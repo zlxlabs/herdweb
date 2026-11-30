@@ -29,6 +29,16 @@ function hidePage(): void {
 	document.dispatchEvent(new Event('visibilitychange'))
 }
 
+function trackDraftWrites() {
+	const storage = window.localStorage
+	const write = vi.fn((key: string, value: string) => storage.setItem(key, value))
+	Object.defineProperty(window, 'localStorage', {
+		configurable: true,
+		value: { getItem: (key: string) => storage.getItem(key), setItem: write },
+	})
+	return write
+}
+
 async function recording() {
 	let onFinal: AsrFinalHandler | undefined
 	let onPartial: AsrTextHandler | undefined
@@ -86,7 +96,7 @@ test.each([false, true])(
 		}
 		const before = localStorage.getItem(key)
 		expect(before).toBe(stored(expected))
-		const write = vi.spyOn(Storage.prototype, 'setItem')
+		const write = trackDraftWrites()
 		hidePage()
 		vi.advanceTimersByTime(20)
 		expect(localStorage.getItem(key)).toBe(before)
@@ -101,7 +111,7 @@ test('hidden during recording discards partial without rewriting the saved base'
 	partial()
 	vi.advanceTimersByTime(20)
 	expect(composer.preview.getText()).toBe('typed base partial')
-	const write = vi.spyOn(Storage.prototype, 'setItem')
+	const write = trackDraftWrites()
 	hidePage()
 	expect(composer.state).toBe('idle')
 	expect(composer.preview.getText()).toBe('typed base')

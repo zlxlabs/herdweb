@@ -50,16 +50,23 @@ test.each([{}, { defaultTargetId: '' }])(
 test.each([null, '{}'])(
 	'migration keeps the old bytes when destination reads back %j',
 	(readback) => {
-		const setItem = Storage.prototype.setItem
+		const storage = window.localStorage
 		const targetKey = `${oldKey}:work`
-		vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-			if (key !== targetKey) setItem.call(this, key, value)
-			else if (readback !== null) setItem.call(this, key, readback)
+		Object.defineProperty(window, 'localStorage', {
+			configurable: true,
+			value: {
+				getItem: (key: string) => storage.getItem(key),
+				removeItem: (key: string) => storage.removeItem(key),
+				setItem(key: string, value: string) {
+					if (key !== targetKey) storage.setItem(key, value)
+					else if (readback !== null) storage.setItem(key, readback)
+				},
+			},
 		})
 		const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 		createAsrPreview({ defaultTargetId: 'work' })
-		expect(localStorage.getItem(oldKey)).toBe(draft)
-		expect(localStorage.getItem(targetKey)).toBe(readback)
+		expect(storage.getItem(oldKey)).toBe(draft)
+		expect(storage.getItem(targetKey)).toBe(readback)
 		expect(error).toHaveBeenCalledWith(
 			'herdweb: composer draft storage unavailable',
 			new Error(`composer-migration-readback-failed: ${targetKey}`),

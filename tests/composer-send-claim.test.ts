@@ -26,7 +26,6 @@ vi.mock('@xterm/addon-fit', () => ({
 		fit(): void {}
 	},
 }))
-vi.mock('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }))
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }))
 vi.mock('../src/index', async () => ({
 	createHookRegistry: (await import('../src/hooks/registry')).createHookRegistry,
@@ -68,7 +67,7 @@ async function boot(sessionId: string) {
 	const config = defineConfig({ asr: { enabled: true, autoEnter: false } })
 	document.body.innerHTML = '<div id="terminal"></div>'
 	vi.stubGlobal('WebSocket', Socket)
-	vi.stubGlobal('__herdwebConfig', { ...config, targetCount: 1 })
+	vi.stubGlobal('__herdwebConfig', { ...config, font: { ...config.font, cdnUrl: '' }, targetCount: 1 })
 	vi.stubGlobal('__herdwebBasePath', '/')
 	await import('../src/client-entry')
 	const socket = window.__herdwebSockets?.[0]
