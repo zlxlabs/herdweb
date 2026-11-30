@@ -223,21 +223,27 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		return targetId === null ? '' : `?targetId=${encodeURIComponent(targetId)}`
 	}
 
+	let historyRequest = 0
+
 	async function fetchHistory(): Promise<void> {
+		const request = ++historyRequest
 		clearHistoryList()
 		historyList.append(el('p', { class: 'wt-notify-history-empty' }, '加载中…'))
 		try {
 			const response = await fetchFn(
 				joinBasePath(deps.basePath, `/api/events/history${notifyTargetQuery()}`),
 			)
-			clearHistoryList()
+			if (request !== historyRequest) return
 			if (!response.ok) {
+				clearHistoryList()
 				historyList.append(
 					el('p', { class: 'wt-notify-history-error' }, `加载失败 (${response.status})`),
 				)
 				return
 			}
 			const body: unknown = await response.json()
+			if (request !== historyRequest) return
+			clearHistoryList()
 			const events = isHistoryResponse(body) && Array.isArray(body.events) ? body.events : []
 			if (events.length === 0) {
 				historyList.append(el('p', { class: 'wt-notify-history-empty' }, '暂无事件'))
@@ -248,6 +254,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 				historyList.append(renderHistoryItem(event, now))
 			}
 		} catch {
+			if (request !== historyRequest) return
 			clearHistoryList()
 			historyList.append(el('p', { class: 'wt-notify-history-error' }, '加载失败'))
 		}
@@ -385,19 +392,34 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 	}
 
 	async function unsubscribe(): Promise<void> {
-		const registration = await getRegistration()
-		if (!registration) return
-		const sub = await registration.pushManager.getSubscription()
-		if (!sub) {
-			setStatus('Not subscribed')
+		toggle.checked = true
+		toggle.disabled = true
+		let serverDeleted = false
+		try {
+			const registration = await getRegistration()
+			if (!registration) throw new Error('Service Worker 不可用')
+			const sub = await registration.pushManager.getSubscription()
+			if (!sub) throw new Error('浏览器没有可退订的订阅')
+			const response = await fetchFn(joinBasePath(deps.basePath, '/api/push/subscription'), {
+				method: 'DELETE',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ endpoint: sub.endpoint }),
+			})
+			if (!response.ok) throw new Error(`服务端 HTTP ${response.status}`)
+			serverDeleted = true
+			if (!(await sub.unsubscribe())) throw new Error('浏览器未确认退订')
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error)
+			setStatus(
+				serverDeleted
+					? `退订未完成：服务端已删除订阅，浏览器退订失败（${reason}）`
+					: `退订失败：${reason}`,
+			)
 			return
+		} finally {
+			toggle.disabled = false
 		}
-		await fetchFn(joinBasePath(deps.basePath, '/api/push/subscription'), {
-			method: 'DELETE',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ endpoint: sub.endpoint }),
-		}).catch(() => {})
-		await sub.unsubscribe().catch(() => {})
+		toggle.checked = false
 		refreshPermStatus()
 		setStatus('Not subscribed')
 	}

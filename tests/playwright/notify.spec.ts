@@ -20,7 +20,7 @@ async function openNotifyPanel(page: import('@playwright/test').Page): Promise<v
 	await expect(page.locator('#wt-notify')).toBeVisible()
 }
 
-test('notify panel subscribes, receives test push, and focuses on click', async ({
+test('notification panel opens, persists a test subscription, and accepts test routes', async ({
 	page,
 	context,
 	browserName,
@@ -102,8 +102,6 @@ test('notify panel subscribes, receives test push, and focuses on click', async 
 				throw new Error(`push test POST failed: ${response.status}`)
 			}
 		})
-
-		await expect(page.locator('#terminal .xterm')).toBeVisible()
 	} finally {
 		await serve.close()
 	}

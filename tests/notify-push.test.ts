@@ -346,18 +346,11 @@ describe('service worker helpers', () => {
 			({ matchAll: vi.fn().mockResolvedValue(matched), openWindow }) as Parameters<
 				typeof handleNotificationClick
 			>[0]
-		await handleNotificationClick(
-			clients([{ focus, postMessage }]),
-			'http://localhost/herdweb/',
-			v1,
-		)
+		const appWindow = { url: 'http://localhost/herdweb/', focus, postMessage }
+		await handleNotificationClick(clients([appWindow]), 'http://localhost/herdweb/', v1)
 		expect(postMessage).not.toHaveBeenCalled()
 		focus.mockClear()
-		await handleNotificationClick(
-			clients([{ focus, postMessage }]),
-			'http://localhost/herdweb/',
-			v2,
-		)
+		await handleNotificationClick(clients([appWindow]), 'http://localhost/herdweb/', v2)
 		expect(postMessage.mock.invocationCallOrder[0]).toBeLessThan(
 			focus.mock.invocationCallOrder[0] ?? 0,
 		)
