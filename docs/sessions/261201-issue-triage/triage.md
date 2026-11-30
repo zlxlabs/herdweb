@@ -152,6 +152,7 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 | K5 | #252 | 2 | Codex 终审 | 实现：P1 重复副作用 | 脚本 `input.click()`（untrusted）提前消费 tap 闩锁 → 图片上传一次 tap 两次文件选择器；P2 触控笔 pointerdown 不清闩锁 | resume：闩锁只由 isTrusted click 消费；pointerType!=='touch' 清除 |
 | K2 | #251 | 2 | Codex 终审 | 实现：P1 数据丢失 | 超时晋升的可编辑 preview 未落盘，再录+切后台+重开丢失上一轮识别文字 | resume：晋升点即落盘；P2（空 defaultTargetId 中断 overlay 初始化）延至 #246 |
 | K4 | #253 | 2 | Codex 终审 | 实现：P2 状态失真（契约阻断） | 退订半状态重开即显示 Subscribed / 浏览器订阅已失效时无法恢复 | resume：浏览器先退订、服务端后删，残留由推送 410 自愈 |
+| K7a | #256 | 2 | Codex 终审 | 实现：P2 核心路径（阻断） | 可恢复拒绝后旧 socket 未关即 scheduleReconnect → 新连接重复 attach、已恢复连接被定时器再断开 | resume：拒绝走与 close 相同的生命周期 |
 
 ## 7. 待用户批准
 
@@ -175,3 +176,4 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - 04:00 终审回收：R252/R251/R253 均判阻断（见打回明细），三卡 resume；K6 交付 PR #255、K7a 交付 PR #256，均 check 绿，已派终审 R255/R256。
 - 04:15 R254（K3）终审通过 → #254 标 ready（等 K0 合流后过闸）；K5 resume 第 1 轮已派；R249 codex 续修再被内容过滤 → 改派 grok-pi（R249b）。
 - 04:25 盯守纠偏：grok-pi（R249b）降级为参考意见，不作正式终审。降级原因：原生 codex 两轮均被 OpenAI 内容过滤中断（推测由本地跑服务端子进程测试并回显日志触发）。改派原生 codex 重审 R249c：限读码 + 纯单元测试、禁本地跑子进程类测试、先写报告骨架。#249 合并以 R249c 结论为准。
+- 04:40 R255（K6）通过 → #255 ready；存量 P2 开 #257。R256（K7a）阻断 → resume。K4 resume 已派。
