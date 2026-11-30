@@ -26,7 +26,43 @@ has "$ROOT/scripts/install-debug.sh" 'UNIT_SOURCE="${REPO_ROOT}/systemd/herdweb-
 
 TMP="$(mktemp -d)"
 trap 'rm -rf -- "$TMP"' EXIT
-mkdir "$TMP/bin"
+mkdir -p "$TMP/bin" "$TMP/xdg/systemd/user"
+cat > "$TMP/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\0' "$#" "$@" >> "$CAPTURE"
+EOF
+chmod +x "$TMP/bin/systemctl"
+install_prod() {
+  CAPTURE="$TMP/systemctl.args" XDG_CONFIG_HOME="$TMP/xdg" PATH="$TMP/bin:/usr/bin:/bin" \
+    "$ROOT/scripts/install-prod.sh" "$@"
+}
+TARGET="$TMP/xdg/systemd/user/herdweb.service"
+printf '# previous local unit\n' > "$TMP/old.service"
+cp "$TMP/old.service" "$TARGET"
+for invalid in unknown empty extra; do
+  case "$invalid" in
+    unknown) args=(--unknown) ;;
+    empty) args=('') ;;
+    extra) args=(--enable --unknown) ;;
+  esac
+  rc=0
+  install_prod "${args[@]}" > "$TMP/install.out" 2>&1 || rc=$?
+  [[ "$rc" == 2 ]] || fail "installer did not reject $invalid argv (rc=$rc)"
+  has "$TMP/install.out" 'usage:' 'installer did not explain valid syntax'
+  cmp "$TMP/old.service" "$TARGET" || fail "installer changed the old unit for $invalid argv"
+  [[ ! -e "$TMP/systemctl.args" ]] || fail "installer invoked systemctl for $invalid argv"
+done
+
+install_prod
+cmp "$UNIT" "$TARGET" || fail 'installer did not copy the production unit'
+printf '%s\0' 2 --user daemon-reload > "$TMP/expected"
+cmp "$TMP/expected" "$TMP/systemctl.args" || fail 'installer emitted wrong argv without --enable'
+rm "$TMP/systemctl.args"
+cp "$TMP/old.service" "$TARGET"
+install_prod --enable
+cmp "$UNIT" "$TARGET" || fail 'installer --enable did not copy the production unit'
+printf '%s\0' 2 --user daemon-reload 4 --user enable --now herdweb.service > "$TMP/expected"
+cmp "$TMP/expected" "$TMP/systemctl.args" || fail 'installer --enable emitted wrong argv'
 cat > "$TMP/bin/git" <<'EOF'
 #!/usr/bin/env bash
 [[ "$1" == -C && "$3" == symbolic-ref && "$4" == --quiet && "$5" == --short && "$6" == HEAD ]] || exit 99
@@ -47,4 +83,4 @@ if GIT_BRANCH=card/test CAPTURE="$TMP/args" PATH="$TMP/bin:/usr/bin:/bin" \
   fail 'serve-prod.sh accepted a non-main branch'
 fi
 [[ ! -e "$TMP/args" ]] || fail 'serve-prod.sh invoked pnpm after rejecting the branch'
-printf 'PASS: production unit, installer split, and serve-prod branch/argv contracts\n'
+printf 'PASS: production unit, installer validation/argv, and serve-prod branch/argv contracts\n'
