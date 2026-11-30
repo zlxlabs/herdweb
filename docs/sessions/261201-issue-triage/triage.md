@@ -153,6 +153,7 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 | K2 | #251 | 2 | Codex 终审 | 实现：P1 数据丢失 | 超时晋升的可编辑 preview 未落盘，再录+切后台+重开丢失上一轮识别文字 | resume：晋升点即落盘；P2（空 defaultTargetId 中断 overlay 初始化）延至 #246 |
 | K4 | #253 | 2 | Codex 终审 | 实现：P2 状态失真（契约阻断） | 退订半状态重开即显示 Subscribed / 浏览器订阅已失效时无法恢复 | resume：浏览器先退订、服务端后删，残留由推送 410 自愈 |
 | K7a | #256 | 2 | Codex 终审 | 实现：P2 核心路径（阻断） | 可恢复拒绝后旧 socket 未关即 scheduleReconnect → 新连接重复 attach、已恢复连接被定时器再断开 | resume：拒绝走与 close 相同的生命周期 |
+| K1 | #249 | 2 | Codex 终审（R249c，原生重审成功） | 实现：P2 已发布契约回归（阻断） | v1 缺省会话与显式 default 拆成两队，done 重复外发、asking 释放延迟 | resume：队列键保留 v1 缺省≡default；附日志保留 stack |
 
 ## 7. 待用户批准
 
@@ -177,3 +178,4 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - 04:15 R254（K3）终审通过 → #254 标 ready（等 K0 合流后过闸）；K5 resume 第 1 轮已派；R249 codex 续修再被内容过滤 → 改派 grok-pi（R249b）。
 - 04:25 盯守纠偏：grok-pi（R249b）降级为参考意见，不作正式终审。降级原因：原生 codex 两轮均被 OpenAI 内容过滤中断（推测由本地跑服务端子进程测试并回显日志触发）。改派原生 codex 重审 R249c：限读码 + 纯单元测试、禁本地跑子进程类测试、先写报告骨架。#249 合并以 R249c 结论为准。
 - 04:40 R255（K6）通过 → #255 ready；存量 P2 开 #257。R256（K7a）阻断 → resume。K4 resume 已派。
+- 05:00 R249c 原生 codex 重审完成（读码为主、不本地跑子进程测试，未再触发内容过滤）→ 阻断 P2 → K1 resume。K5 resume 中途范围申请 seq1/2（3 个测试夹具标 isTrusted）已批。
