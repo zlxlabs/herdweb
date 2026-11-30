@@ -6,7 +6,6 @@ import {
 	buildRestartEvent,
 	buildSessionEndEvent,
 	considerRestartAnnouncement,
-	extractSessionKey,
 	formatExitReason,
 	shouldAnnounceRestart,
 } from '../src/notify/health'
@@ -18,21 +17,6 @@ import {
 	updateLastSessionEntry,
 	writeLastSessionStore,
 } from '../src/notify/state'
-
-describe('extractSessionKey', () => {
-	test.each([
-		[['herdr', '--session', 'dev'], 'dev'],
-		[['herdr', '--session=herdweb-dev'], 'herdweb-dev'],
-		[['herdr', '--session'], 'default'],
-		[['herdr'], 'default'],
-		[['bash', '--norc'], 'default'],
-		[['node', 'cli.ts', 'serve', '--', 'herdr', '--session', 'x'], 'x'],
-		[['node', 'cli.ts', 'serve', '--', 'bash', '--norc'], 'default'],
-		[undefined, 'default'],
-	])('command %j → %s', (command, expected) => {
-		expect(extractSessionKey(command)).toBe(expected)
-	})
-})
 
 describe('shouldAnnounceRestart', () => {
 	const prev = {
@@ -136,7 +120,7 @@ describe('health event builders', () => {
 			ts: 200,
 		})
 		expect(event.kind).toBe('health')
-		expect(event.id).toBe('health:dev:100')
+		expect(event.id).toBe('health:session-end:dev:100')
 		expect(event.title).toBe('herdweb · dev 会话结束')
 		expect(event.reason).toBe('exit 0')
 	})
@@ -156,7 +140,7 @@ describe('health event builders', () => {
 	test('buildRestartEvent', () => {
 		const event = buildRestartEvent({ sessionKey: 'dev', startTime: 500, ts: 600 })
 		expect(event.title).toBe('herdweb · dev 服务已重启')
-		expect(event.id).toBe('health:dev:500')
+		expect(event.id).toBe('health:restart:dev:500')
 	})
 
 	test('dispatching session-end and restart logs accepted decisions', () => {
@@ -177,15 +161,15 @@ describe('health event builders', () => {
 			.map((args) => String(args[0]))
 			.filter((line) => line.startsWith('herdweb: notify decision'))
 		expect(decision).toEqual([
-			'herdweb: notify decision accepted kind=health id=health:dev:100 reason=session-end',
-			'herdweb: notify decision accepted kind=health id=health:dev:500 reason=service-restart',
+			'herdweb: notify decision accepted kind=health id=health:session-end:dev:100 reason=session-end',
+			'herdweb: notify decision accepted kind=health id=health:restart:dev:500 reason=service-restart',
 		])
 		service.dispose()
 		rmSync(stateDir, { recursive: true, force: true })
 		logSpy.mockRestore()
 	})
 
-	test('explicit restart and exit same-id producers preserve targetId in push bytes', async () => {
+	test('explicit restart and exit producers preserve targetId in push bytes', async () => {
 		vi.spyOn(console, 'log').mockImplementation(() => {})
 		const stateDir = mkdtempSync(join(tmpdir(), 'herdweb-health-push-'))
 		writeSubscriptions(stateDir, [

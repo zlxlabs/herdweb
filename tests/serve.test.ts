@@ -12,7 +12,6 @@ import {
 	buildSecurityHeaders,
 	createSessionClient,
 	describeCommandForLogs,
-	extractSessionKey,
 	isAllowedOrigin,
 	isLoopbackHost,
 	parseHostHeader,
@@ -425,12 +424,6 @@ describe('describeCommandForLogs', () => {
 
 	test('handles single-word commands', () => {
 		expect(describeCommandForLogs(['tmux'])).toBe('tmux')
-	})
-})
-
-describe('extractSessionKey (serve re-export)', () => {
-	test('delegates to health helper', () => {
-		expect(extractSessionKey(['herdr', '--session', 'dev'])).toBe('dev')
 	})
 })
 
