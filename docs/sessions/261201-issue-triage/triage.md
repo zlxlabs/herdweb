@@ -148,6 +148,10 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 | R249（K1 终审） | #249 | 1 | 其他 | 环境：执行器 | codex 收尾时被 OpenAI 内容安全过滤（cybersecurity）中断，报告为空 | delegate resume 1 轮 |
 | K4 | #253 | 1 | draft CI 红 | 机械：测试（flaky，与本 PR 无关） | `[webkit-iphone] agent-keys.spec.ts:99` drawer taps（#228 签名） | 不重跑；终审照常派 |
 | K0 | #250 | 终审 | Codex 终审 | 无代码 finding | 代码无 P1–P3；阻断仅为必需 check 红（flaky） | 与 K5 合流（见「K0/K5 互锁」） |
+| K3 | #254 | 1 | draft CI 红 | 机械：测试（flaky，与本 PR 无关） | `[webkit-iphone] dpad.spec.ts:117` holding ⏎（#225 签名） | 不重跑；终审照常派 |
+| K5 | #252 | 2 | Codex 终审 | 实现：P1 重复副作用 | 脚本 `input.click()`（untrusted）提前消费 tap 闩锁 → 图片上传一次 tap 两次文件选择器；P2 触控笔 pointerdown 不清闩锁 | resume：闩锁只由 isTrusted click 消费；pointerType!=='touch' 清除 |
+| K2 | #251 | 2 | Codex 终审 | 实现：P1 数据丢失 | 超时晋升的可编辑 preview 未落盘，再录+切后台+重开丢失上一轮识别文字 | resume：晋升点即落盘；P2（空 defaultTargetId 中断 overlay 初始化）延至 #246 |
+| K4 | #253 | 2 | Codex 终审 | 实现：P2 状态失真（契约阻断） | 退订半状态重开即显示 Subscribed / 浏览器订阅已失效时无法恢复 | resume：浏览器先退订、服务端后删，残留由推送 410 自愈 |
 
 ## 7. 待用户批准
 
@@ -165,3 +169,6 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - 03:00 K5 交付 PR #252（check 绿，含 webkit）→ 派终审 R252；K2 交付 PR #251（check 仅 #228 签名 flaky）→ 派终审 R251；R249 被内容过滤中断 → resume；补派 K6、K7a。在途实现：K3 K4 K6 K7a。
 - K5 决策记录：执行器据上游实机报告（connorads/remobi#19，iOS Safari 对动态按钮不合成 click）未采纳 click 单源，改走卡面第二方案（事件序列闩锁，无定时器）。
 - 03:20 K4 交付 PR #253 → 派终审 R253；R250（K0）终审：代码无 finding，阻断仅 check flaky → 采用 K0/K5 合流方案。
+- 04:00 终审回收：R252/R251/R253 均判阻断（详见打回明细），三卡 resume；K6 交付 PR #255、K7a 交付 PR #256，均 check 绿，已派终审 R255/R256。
+- 03:35 K3 交付 PR #254 → 派终审 R254。卡面错误记录：K3 卡写的 `cancel()` 在基线不存在（主脑读码失误），执行器以「停止抢赢启动」路径对照。
+- 04:00 终审回收：R252/R251/R253 均判阻断（见打回明细），三卡 resume；K6 交付 PR #255、K7a 交付 PR #256，均 check 绿，已派终审 R255/R256。
