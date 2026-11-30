@@ -193,3 +193,8 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - K7b 交付 PR #259；R258、R259 原生 codex 终审已派。
 - R253c（K4 第 3 轮复审）仍阻断：2 条 P2（getSubscription reject 后开关静默禁用；退订在途时权限结果提示丢失）。#249（K1）update-branch 后门禁主审换审查员出 3 条：1 条成立（静默 accepted 日志正向路径无测试、bytes 字段丢失），2 条驳回（extractSessionKey = #238 M3 废弃装配）。两张续修均被 `RESUME-GATE-STREAK-STOP` 拦；K4 反馈加「全异步入口×结局矩阵」系统收口要求，K1 说明驳回理由，带 `--override-reason` 续派。
 - 流程摩擦：#255 的 ci-watch `--rerun --failed` 因 skipped 上游（release）拒绝，改原生 `gh run rerun --failed` 后挂 `--min-attempt 2` 盯守。
+- 08:10 **#249（K1）合入 main 66f73b6a234801e08b40e9c528b899e4bc40efef**（续修 2 补静默 accepted 正向测试，bytes 字段有意不保留：服务端无采样值）；**#258（K8）合入 main 89e9fcdb1e2246b15fe2d869d08caacb6eb85066**（R258 通过；check 首跑 agent-keys:99 flaky 重跑 1 次）；**#256（K7a）合入 main d087024ea1876f83e37de3349949287b3a51c078**（check 首跑 combo-encoding:43 webkit flaky 重跑 1 次）。
+- K9 交付 PR #260：受控 WebKit 网络进程暂停实验**证实** `checkBufferedAmount` 100ms 单次快照主动断开正常连接（非原生 error）；修为「连续两个采样区间未下降才断线」。R260 阻断 P2：发送前观测到的排空被新 send 覆盖水位后仍计作停滞（WebKit 复现）→ 续修 1 轮在途。
+- K7b PR #259：R259 阻断 P2（缺目标时触摸禁用麦克风仍启动 ASR + getUserMedia）→ 续修 017121d → R259b 复审在途。
+- **K4 不收敛**：R253d 第 4 轮再出 3 条 P2（迟到次要回调覆盖失败终态；SW 晚激活不能恢复开关；回滚 false 误显示已订阅）；`resume_round_limit` 拒续。主脑诊断根因 = 开关/主状态多写者竞态，写新卡 **K4b**（单写者所有权规则：只有开关操作终态与 refreshToggle 可写；失败终态粘性；SW active 为新事实触发刷新；unsubscribe false = 已停用按实读），在原分支快进续作。K4 整卡累计 793 行超 500 硬限——补测试为主，判可接受，记偏差。
+- 流程摩擦：新卡在既有 PR 分支续作时 `Depends-On: 253` 被 `depends-on-not-in-base` 拒（未合 PR 不能作依赖），改填「无」并在目标里写明分支续作方式。
