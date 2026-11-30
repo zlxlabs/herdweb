@@ -129,18 +129,11 @@ test('browser success and a rejected DELETE keeps the ledger and shows cleanup f
 	const record = { endpoint: ENDPOINT, unsubscribe: vi.fn().mockResolvedValue(true) }
 	const mounted = mount(async () => (record.unsubscribe.mock.calls.length === 0 ? record : null))
 	const fetchError = new Error('network offline')
-	mounted.panel = createNotifyPanel({
-		basePath: '/agent',
-		fetchFn: async (input, init) => {
-			const request = new Request(new URL(String(input), 'https://app.example'), init)
-			if (request.method === 'DELETE') {
-				mounted.deleteRequests.push(request.clone())
-				throw fetchError
-			}
-			return mounted.app.fetch(request)
-		},
+	const route = mounted.app.fetch
+	vi.spyOn(mounted.app, 'fetch').mockImplementation((request) => {
+		if (request.method === 'DELETE') return Promise.reject(fetchError)
+		return route(request)
 	})
-	document.body.appendChild(mounted.panel.element)
 	mounted.panel.open()
 	await setImmediate()
 	const { toggle, status } = parts(mounted.panel)
@@ -299,13 +292,15 @@ test.each([
 	['default', '再次点击可重新弹出授权'],
 	['granted', '权限已允许，可打开推送开关'],
 	['reject', '通知权限检查失败：permission error'],
+	['granted after 429', '权限已允许，可打开推送开关'],
 ] as const)('permission %s stays visible during DELETE', async (outcome, hint) => {
+	const late = outcome === 'granted after 429'
 	const permission = deferred<void>()
 	const requestPermission = vi.fn(async () => {
 		await permission.promise
 		if (outcome === 'reject') throw new Error('permission error')
-		notification.permission = outcome
-		return outcome
+		notification.permission = outcome === 'granted after 429' ? 'granted' : outcome
+		return notification.permission
 	})
 	const notification = { permission: 'default' as NotificationPermission, requestPermission }
 	Object.defineProperty(globalThis, 'Notification', { value: notification, configurable: true })
@@ -315,10 +310,14 @@ test.each([
 	)
 	const { app, stateDir, panel } = mount(read)
 	const delivered = deferred<void>()
+	const serverResult = deferred<number>()
 	const route = app.fetch
 	vi.spyOn(app, 'fetch').mockImplementation(async (request) => {
 		const response = await route(request)
-		if (request.method === 'DELETE') await delivered.promise
+		if (request.method === 'DELETE') {
+			serverResult.resolve(response.status)
+			await delivered.promise
+		}
 		return response
 	})
 	panel.open()
@@ -328,20 +327,43 @@ test.each([
 	const button = element.querySelector('.wt-notify-perm-check')
 	const result = element.querySelector('.wt-notify-perm-status')
 	if (!button || !result) throw new Error('missing permission controls')
-	button.dispatchEvent(new Event('touchend', { bubbles: true }))
-	expect(requestPermission).toHaveBeenCalledOnce()
+	const checkPermission = () => button.dispatchEvent(new Event('touchend', { bubbles: true }))
+	if (late) {
+		for (let i = 0; i < 60; i++) await app.request('/agent/api/notify/settings')
+	} else checkPermission()
 	toggle.click()
-	await vi.waitFor(() => expect(readSubscriptions(stateDir)).toEqual([]))
-	permission.resolve()
-	await setImmediate()
-	expect(result.textContent).toContain(hint)
+	expect(await serverResult.promise).toBe(late ? 429 : 204)
+	expect(readSubscriptions(stateDir)).toEqual(late ? [STORED] : [])
+	if (late) checkPermission()
+	expect(requestPermission).toHaveBeenCalledOnce()
 	expect(toggle).toMatchObject({ checked: false, disabled: true })
 	expect(status.textContent).toBe('Subscribed')
+	if (!late) {
+		permission.resolve()
+		await setImmediate()
+		expect(result.textContent).toContain(hint)
+		expect(toggle).toMatchObject({ checked: false, disabled: true })
+		expect(status.textContent).toBe('Subscribed')
+	}
 	delivered.resolve()
-	await vi.waitFor(() => expect(status.textContent).toBe('Not subscribed'))
+	const expected = late
+		? '浏览器已退订，服务端清理失败（服务端 HTTP 429）——推送确认订阅失效后会自动清除'
+		: 'Not subscribed'
+	await vi.waitFor(() => expect(status.textContent).toBe(expected))
 	expect(toggle).toMatchObject({ checked: false, disabled: false })
+	if (late) permission.resolve()
+	await setImmediate()
 	expect(result.textContent).toContain(hint)
+	expect(status.textContent).toBe(expected)
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
 	expect(read).toHaveBeenCalledTimes(2)
+	if (late) {
+		expect(readSubscriptions(stateDir)).toEqual([STORED])
+		panel.close()
+		panel.open()
+		await setImmediate()
+		expect(status.textContent).toBe('Not subscribed')
+	}
 })
 
 test.each([
@@ -397,7 +419,8 @@ test.each([
 
 test.each([
 	[true, false, 'Subscribe failed on server'],
-	[false, true, 'Subscribe failed on server；浏览器清理失败：浏览器未确认清理'],
+	[false, false, 'Subscribe failed on server'],
+	['replaced', true, 'Subscribe failed on server'],
 	['reject', true, 'Subscribe failed on server；浏览器清理失败：cleanup reject'],
 ] as const)('POST failure and browser rollback %s', async (rollback, checked, expected) => {
 	Object.defineProperty(globalThis, 'Notification', {
@@ -406,26 +429,75 @@ test.each([
 	})
 	const unsubscribe = vi.fn(async () => {
 		if (rollback === 'reject') throw new Error('cleanup reject')
-		return rollback
+		if (rollback === true) current = null
+		return rollback === true
 	})
-	const subscribe = vi.fn().mockResolvedValue({
+	const record = {
 		endpoint: `${ENDPOINT}/new`,
 		getKey: () => new Uint8Array([1]).buffer,
 		unsubscribe,
+	}
+	let current: typeof record | null = null
+	const subscribe = vi.fn(async () => {
+		current = record
+		return record
 	})
-	const { app, panel, stateDir } = mount(async () => null, subscribe)
+	const read = vi.fn(async () => current)
+	const { app, panel, stateDir, deleteRequests } = mount(read, subscribe)
+	const delivered = deferred<void>()
+	const serverResult = deferred<number>()
 	const route = app.fetch
-	vi.spyOn(app, 'fetch').mockImplementation((request) =>
-		request.method === 'POST' ? new Response(null, { status: 429 }) : route(request),
-	)
+	vi.spyOn(app, 'fetch').mockImplementation(async (request) => {
+		if (request.url.endsWith('/api/push/subscribe')) {
+			for (let i = 0; i < 60; i++) await app.request('/agent/api/notify/settings')
+			const response = await route(request)
+			serverResult.resolve(response.status)
+			await delivered.promise
+			return response
+		}
+		return route(request)
+	})
+	const registered = deferred<ServiceWorkerRegistration>()
+	const register = vi.fn(() => registered.promise)
+	navigator.serviceWorker.register = register
 	panel.open()
 	await setImmediate()
 	const { toggle, status } = parts(panel)
 	toggle.click()
-	await vi.waitFor(() => expect(status.textContent).toBe(expected))
+	expect(await serverResult.promise).toBe(429)
+	expect(current).toBe(record)
+	expect(toggle).toMatchObject({ checked: true, disabled: true })
+	if (rollback === false) current = null // Browser deactivates the subscription before rollback.
+	if (rollback === 'replaced') current = { ...record, endpoint: `${ENDPOINT}/replacement` }
+	if (rollback === 'reject') {
+		const button = panel.element.querySelector('.wt-notify-sw-check')
+		if (!button) throw new Error('missing SW button')
+		button.dispatchEvent(new Event('touchend', { bubbles: true }))
+		expect(register).toHaveBeenCalledOnce()
+	}
+	delivered.resolve()
+	await setImmediate()
+	expect(status.textContent).toBe(expected)
 	expect(toggle).toMatchObject({ checked, disabled: false })
 	expect(unsubscribe).toHaveBeenCalledOnce()
 	expect(readSubscriptions(stateDir)).toEqual([STORED])
+	if (rollback === false || rollback === 'replaced') expect(read).toHaveBeenCalledTimes(2)
+	if (rollback === false) {
+		toggle.click()
+		await setImmediate()
+		expect(status.textContent).toBe('Failed to fetch VAPID key')
+		expect(deleteRequests).toHaveLength(0)
+	}
+	if (rollback === 'reject') {
+		registered.resolve({} as ServiceWorkerRegistration)
+		await setImmediate()
+		expect(panel.element.querySelector('.wt-notify-sw-status')?.textContent).toBe(
+			'Service Worker：已激活',
+		)
+		expect(status.textContent).toBe(expected)
+		expect(toggle).toMatchObject({ checked: true, disabled: false })
+		expect(read).toHaveBeenCalledOnce()
+	}
 })
 
 test.each([false, true])('stale SW failure cannot take over (null: %s)', async (missing) => {
