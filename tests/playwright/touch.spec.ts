@@ -127,25 +127,25 @@ test('synthesised click from tap() hits backdrop (regression guard)', async ({ p
 
 	const toggle = page.locator('#wt-toolbar button', { hasText: '☰' })
 	await toggle.tap()
-	await page.waitForTimeout(200)
-
-	const clicks = await page.evaluate(
-		() =>
-			(
-				window as unknown as {
-					__synthesisedClicks: {
-						isTrusted: boolean
-						targetId: string
-						targetTag: string
-						elementIdAtPoint: string
-					}[]
-				}
-			).__synthesisedClicks,
-	)
-	// Synthesised click must be dispatched over the backdrop coordinates
-	expect(clicks.length).toBeGreaterThan(0)
-	expect(clicks[0]?.isTrusted).toBe(true)
-	expect(clicks[0]?.elementIdAtPoint).toBe('wt-backdrop')
+	const clicks = () =>
+		page.evaluate(
+			() =>
+				(
+					window as unknown as {
+						__synthesisedClicks: {
+							isTrusted: boolean
+							targetId: string
+							targetTag: string
+							elementIdAtPoint: string
+						}[]
+					}
+				).__synthesisedClicks,
+		)
+	await expect.poll(clicks).not.toHaveLength(0)
+	const [click] = await clicks()
+	// The first compatibility click must be trusted and over the backdrop.
+	expect(click?.isTrusted).toBe(true)
+	expect(click?.elementIdAtPoint).toBe('wt-backdrop')
 
 	// But the drawer should still be open (guard blocked the close)
 	await expect(page.locator('#wt-drawer')).toHaveClass(/open/)
@@ -171,6 +171,40 @@ test('guide button responds to touchend-only', async ({ page }) => {
 
 	const overlay = page.locator('#wt-help')
 	await expect(overlay).toBeVisible()
+})
+
+test('one native tap on image upload calls the action and opens the file chooser once', async ({
+	page,
+}) => {
+	const upload = page.locator('button[data-herdweb-action="image-upload"]')
+	await expect(upload).toBeVisible()
+	await expect
+		.poll(() => page.evaluate(() => window.term?.getConnectionStatus().state))
+		.toBe('synced')
+	await upload.evaluate((button) => {
+		const input = document.querySelector('#wt-image-drop input[type="file"]')
+		if (!input) throw new Error('missing image upload input')
+		const events: string[] = []
+		const record = (name: string, event: Event) => {
+			events.push(`${name}:${event.isTrusted}`)
+			button.dataset.uploadEvents = events.join(',')
+		}
+		button.addEventListener('touchend', (event) => record('touchend', event), true)
+		button.addEventListener('click', (event) => record('button-click', event), true)
+		// The upload action calls input.click() synchronously, once per invocation.
+		input.addEventListener('click', (event) => record('file-click', event), true)
+	})
+
+	let chooserCount = 0
+	page.on('filechooser', () => {
+		chooserCount++
+	})
+	await Promise.all([page.waitForEvent('filechooser'), upload.tap()])
+	await expect(upload).toHaveAttribute('data-upload-events', /button-click:true/)
+	expect(await upload.getAttribute('data-upload-events')).toBe(
+		'touchend:true,file-click:false,button-click:true',
+	)
+	expect(chooserCount).toBe(1)
 })
 
 test('scroll buttons are not rendered by default', async ({ page }) => {

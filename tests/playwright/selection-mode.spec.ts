@@ -140,6 +140,49 @@ test('captures every unique line from a buffer longer than the mobile viewport',
 	)
 })
 
+test('positions the snapshot at the first visible xterm row, including scrollback', async ({
+	page,
+	browserName,
+}) => {
+	test.skip(browserName !== 'chromium', 'Chromium xterm DOM layout regression')
+	await page.goto('/')
+	await waitForSynced(page)
+	await page.evaluate(() => {
+		window.term?.input("printf 'selection-position-%03d\\n' $(seq 1 120)\r", true)
+	})
+	await expect(page.locator('#terminal .xterm-rows')).toContainText('selection-position-120')
+
+	const snapshot = page.locator('#wt-selection-mode-snapshot')
+	for (const viewportY of [0, 20]) {
+		const rowHeight = await page.evaluate((viewportY) => {
+			const row = document.querySelector('#terminal .xterm-rows > div')
+			const scroller = document.querySelector('#terminal .xterm-scrollable-element')
+			if (!row || !scroller) throw new Error('missing real xterm DOM renderer')
+			const height = row.getBoundingClientRect().height
+			// xterm's scrollbar scales standard pixel WheelEvents by 50/40.
+			const wheel = new WheelEvent('wheel', {
+				deltaY: viewportY === 0 ? -100_000 : (viewportY * height * 40) / 50,
+				bubbles: true,
+				cancelable: true,
+			})
+			// Chromium includes a zero legacy delta on synthetic events; use only deltaY.
+			Object.defineProperty(wheel, 'wheelDeltaY', { value: undefined })
+			scroller.dispatchEvent(wheel)
+			return height
+		}, viewportY)
+		expect(rowHeight).toBeGreaterThan(0)
+		await expect
+			.poll(() => page.evaluate(() => window.term?.buffer?.active.viewportY))
+			.toBe(viewportY)
+		await openSelectionMode(page)
+		const scrollTop = await snapshot.evaluate((element) => element.scrollTop)
+		if (viewportY === 0) expect(scrollTop).toBe(0)
+		else expect(Math.abs(scrollTop - viewportY * rowHeight)).toBeLessThanOrEqual(rowHeight)
+		await page.keyboard.press('Escape')
+		await expect(snapshot).toHaveCount(0)
+	}
+})
+
 test('selection overlay does not trigger terminal long-press and can be exited', async ({
 	page,
 }) => {

@@ -405,7 +405,9 @@ describe('mic-controller tap-to-toggle state machine', () => {
 	test('touch tap does not toggle again on the synthesised click', () => {
 		const harness = createHarness()
 		harness.button.dispatchEvent(new Event('touchend', { bubbles: true, cancelable: true }))
-		dispatchTap(harness.button)
+		const compatibilityClick = new MouseEvent('click', { bubbles: true })
+		Object.defineProperty(compatibilityClick, 'isTrusted', { value: true })
+		harness.button.dispatchEvent(compatibilityClick)
 		expect(harness.controller.state).toBe('connecting')
 		expect(harness.engine.starts).toBe(1)
 		harness.controller.dispose()
