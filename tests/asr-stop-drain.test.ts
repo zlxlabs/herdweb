@@ -32,6 +32,14 @@ function pcmBytes(samples: Int16Array): Uint8Array {
 	return bytes
 }
 
+function deferred() {
+	let resolve!: (value?: PromiseLike<void>) => void
+	const promise = new Promise<void>((done) => {
+		resolve = done
+	})
+	return { promise, resolve }
+}
+
 afterEach(() => vi.unstubAllGlobals())
 
 test.each(['stop', 'cancel-start'] as const)('%s handles the real worklet tail', async (action) => {
@@ -56,15 +64,15 @@ test.each(['stop', 'cancel-start'] as const)('%s handles the real worklet tail',
 		const registration = register.mock.calls[0]
 		if (!registration) throw new Error('worklet processor did not register')
 		const worklet = new registration[1]()
-		port2.addEventListener('message', (event: MessageEvent<{ type: string }>) => {
-			if (event.data.type !== 'start') return
+		port2.on('message', (message: { type: string }) => {
+			if (message.type !== 'start') return
 			worklet.process([[new Float32Array(ordinary.length).fill(0.5)]], [], {})
 			worklet.process([[Float32Array.from(tail, (sample) => sample / 32768)]], [], {})
 		})
 
 		const sent: ReturnType<typeof decodeFrame>[] = []
-		const firstAudio = Promise.withResolvers<void>()
-		const cancelled = Promise.withResolvers<void>()
+		const firstAudio = deferred()
+		const cancelled = deferred()
 		const sendCommand = port1.postMessage.bind(port1)
 		port1.postMessage = (command: { type: string }) => {
 			sendCommand(command)
