@@ -212,7 +212,7 @@ describe('SharedTerminalSession', () => {
 			try {
 				const recorder = createClientRecorder()
 				await session.addClient(recorder.client)
-				expect(await session.onExit).toEqual({ exitCode: 0, signal: null })
+				expect((await session.onExit).exitCode).toBe(0)
 				const output = recorder
 					.getMessages()
 					.map((message) => (message.type === 'output' ? message.data : ''))

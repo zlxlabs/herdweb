@@ -49,7 +49,10 @@ test('mobile overlay keeps its controls when the composer has no migration targe
 		value: { getUserMedia: vi.fn() },
 	})
 	Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 1 })
-	Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: Promise.resolve() } })
+	Object.defineProperty(document, 'fonts', {
+		configurable: true,
+		value: { ready: Promise.resolve() },
+	})
 	window.term = mockTerminal()
 	const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 	const overlayReady = vi.fn()
@@ -59,8 +62,11 @@ test('mobile overlay keeps its controls when the composer has no migration targe
 	init({ ...config, targetCount: config.targets.length, defaultTargetId: '' }, hooks)
 
 	await vi.waitFor(() => expect(overlayReady).toHaveBeenCalledOnce())
-	for (const id of ['wt-toolbar', 'wt-drawer', 'wt-dpad']) {
-		expect(document.getElementById(id)).not.toBeNull()
+	for (const control of ['drawer', 'dpad']) {
+		document
+			.querySelector<HTMLButtonElement>(`#wt-toolbar [data-herdweb-action="${control}-toggle"]`)
+			?.click()
+		await vi.waitFor(() => expect(document.querySelector(`#wt-${control}.open`)).not.toBeNull())
 	}
 	const voiceEntry = document.querySelector<HTMLButtonElement>(
 		'#wt-toolbar [data-herdweb-action="voice-input"]',
@@ -88,9 +94,11 @@ test.each([{}, { defaultTargetId: '' }])(
 	'migration reports invalid target options %j without touching the old draft',
 	(options) => {
 		const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-		const composer: ReturnType<typeof createAsrPreview> = Reflect.apply(createAsrPreview, undefined, [
-			options,
-		])
+		const composer: ReturnType<typeof createAsrPreview> = Reflect.apply(
+			createAsrPreview,
+			undefined,
+			[options],
+		)
 		expect(composer.message.textContent).toBe('Draft is not protected on this device.')
 		expect(composer.input.disabled).toBe(true)
 		expect(composer.setPending(null)).toBe(false)
