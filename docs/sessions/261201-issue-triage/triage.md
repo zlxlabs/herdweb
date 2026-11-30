@@ -104,6 +104,7 @@
 
 | 卡 | 子单 / Fixes | 覆盖 | 依赖 | 文件所有权（独占） | 验收判据摘要 |
 |---|---|---|---|---|---|
+| K0 gate-no-apt | #248 | CI 基础设施 | 无 | `scripts/gate-quality`、`playwright.config.ts`、`tests/gate-onboarding.test.ts` | 本 PR 的 `gate / quality` 在 gate-hub runner 上实际跑完 Vitest + chromium Playwright 且 success；GitHub-hosted `check` 仍跑 webkit |
 | K1 notify-server | #229 #232 #233 #239 | R1 | 无 | `src/notify/{service,state,health,silence,attention-policy,push,routes}.ts`、`src/serve.ts` | 写失败：首次 500，恢复后重放恰好入史一次；静默定时器写失败后进程存活且下一事件可受理；同目标同 startTime 重启+退出两事件都入史；两目标同名会话各自外发；坏行后仍裁剪到上限且有效行保留；裁剪原子写；`XDG_STATE_HOME=''` → 绝对默认路径 |
 | K2 composer | #230 #231 #240 | R2 | 无 | `src/controls/{mic-controller,asr-preview}.ts`、`build.ts`、`src/types.ts` | preview 后 hidden：localStorage 原始 JSON 逐字不变；挂起钩子双击同草稿：线上 1 个 id、PTY 1 次写；真实 bundle `__herdwebConfig` 含 `defaultTargetId`，迁移后正确 key 有稿、`:undefined` 不存在 |
 | K5 gestures | #228 #243（Refs #225） | R5 | 无 | `src/util/tap.ts`、`src/gestures/*`、`src/selection/selection-mode.ts`、`tests/playwright/{touch,selection-mode}.spec.ts` | webkit 真实输入路径一次触摸只切换一次（含卡顿注入）；捏合 touchcancel 后下一次单指滚动发出字节；选择模式在第 20 行打开滚动约 20×行高；`tap.ts` 导出签名不变 |
@@ -115,7 +116,13 @@
 | K7b cleanup | #246 | R8 | K2 合并 SHA（`overlay-entry.ts` 引用 `ClientConfigProjection`） | `src/drawer/commands.ts`、`src/overlay-entry.ts`、`knip.json`、`vitest.config.ts`、`spikes/wheel-latency/probe.mjs`、相关测试 | 删除后 `pnpm run ci-check` 绿；PTY 子进程环境测试在标记存在/缺失两向断言 |
 
 
-波次：**第一波 K1、K2、K5、K8**；空位依次补 **K4 → K3 → K6 → K7a**；K7b 在 K2 合并后补。PR #224：终审通过后，K5 合并 → 更新分支 → CI 全绿 → 合并。
+波次（01:50 修订）：**第一波 K0、K1、K2、K5**（K0 为新增阻断项，见下节，挤掉 K8）；空位依次补 **K8 → K4 → K3 → K6 → K7a**；K7b 在 K2 合并后补。PR #224：终审已通过（dlg-20261130-172626-fcc622，「#224 可合并」），K0 合并后更新分支、门禁全绿即合并。
+
+### 门禁基础设施阻断（01:45 发现）
+
+- 现象：本 PR #247（纯文档）`gate / quality` 失败，原因是 `scripts/gate-quality` 的 `playwright install --with-deps chromium webkit` 在 gate-hub runner 上 apt 全部 `E: Unable to locate package`（run 46474182714 / job 142044017903）。gate-hub#2446 已禁用 runner 运行时 apt，镜像只预装 chromium 系统库。
+- 影响：合并闸（`with-merge-lease.sh` 的 merge_gate）要求 gate 全绿，红灯下只能由用户本人网页合并 → 本仓全部 PR 被卡。PR #224 合并尝试被拒（`merge_gate: gate run job gate / quality conclusion is failure`）。
+- 处置：gate-hub 侧开 zlxlabs/gate-hub#2751（申请预装 webkit 系统库）；本仓侧开 #248 并派 K0：gate 内去 `--with-deps`、只装只跑 chromium，webkit 继续由必需检查 `check`（GitHub-hosted）覆盖。K0 自身 PR 的 gate 跑的是 PR 版 `scripts/gate-quality`，可自证。
 
 每张卡：PR 正文只写 `Refs #N`；draft CI 一绿即派 codex 终审；通过标 ready → 完整 gate 全绿 → `with-merge-lease.sh` 合并 → 记记分卡。issue 由主脑在其全部条目落地后带证据关闭。
 
@@ -132,3 +139,5 @@
 
 - 01:20 开工；复跑 4 份 rerun.sh 全部命中；补标签 #229–#233；认领 PR #224。
 - 01:30 双顾问回复；建子单 #239–#246；PR #224 派 codex 终审。
+- 01:45 PR #247 门禁红 → 查明 runner 禁 apt（gate-hub#2751、herdweb#248）；PR #224 合并被合并闸拒；派 K0（dlg 见派发输出）。
+- 01:50 派 K1（dlg-20261130-173700-88eca3）、K2、K5；在途 4/4。#217 补新线索（终审本地撞到启动探测超时）。
