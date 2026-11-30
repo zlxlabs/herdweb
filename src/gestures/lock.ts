@@ -11,6 +11,19 @@ export function createGestureLock(): GestureLock {
 	return { current: 'none' }
 }
 
+const releaseScreens = new WeakMap<GestureLock, Element>()
+
+/** Enforce idle on the last contact, after adapter cleanup in the capture phase. */
+export function attachGestureLockRelease(screen: Element, lock: GestureLock): void {
+	if (releaseScreens.get(lock) === screen) return
+	releaseScreens.set(lock, screen)
+	const release = (event: Event): void => {
+		if (event instanceof TouchEvent && event.touches.length === 0) resetLock(lock)
+	}
+	screen.addEventListener('touchend', release, { passive: true })
+	screen.addEventListener('touchcancel', release, { passive: true })
+}
+
 /** Try to claim the lock. Succeeds only if no gesture owns it yet. */
 export function tryLock(lock: GestureLock, type: GestureType): boolean {
 	if (lock.current !== 'none') return false
