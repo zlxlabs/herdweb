@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, test } from 'vitest'
 import { assertServeCommandCompatible, parseCliArgs } from '../src/cli/args'
 
@@ -140,6 +144,32 @@ describe('parseCliArgs', () => {
 		if (!result.ok) {
 			expect(result.error).toContain('Missing value for --host')
 		}
+	})
+
+	test.each(['', ' \t '])('rejects blank --host %j before loading config', (host) => {
+		const cli = join(import.meta.dirname, '..', 'cli.ts')
+		// A missing explicit config stops the child if parsing ever reaches config loading.
+		const result = spawnSync(
+			process.execPath,
+			[
+				'--import',
+				pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href,
+				cli,
+				'serve',
+				'--host',
+				host,
+				'--config',
+				join(cli, 'missing.ts'),
+			],
+			{ encoding: 'utf8', timeout: 10_000 },
+		)
+		expect(result.error).toBeUndefined()
+		expect(result.status).toBe(1)
+		expect(result.stderr.trim()).toBe('Missing value for --host')
+		expect(parseCliArgs(['serve', '--host', host])).toEqual({
+			ok: false,
+			error: 'Missing value for --host',
+		})
 	})
 
 	test('rejects missing --base-path value', () => {
