@@ -312,7 +312,7 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 	let heartbeatNextTimer: number | undefined
 	let bufferedAmountCheckTimer: number | undefined
 	let bufferedAmountSample = 0
-	let bufferedAmountStalled = false
+	let bufferedAmountTrend: 'drained' | 'stalled' | undefined
 	let hiddenSuspendTimer: number | undefined
 	let heartbeatPingId: string | null = null
 	let resumeProbeInFlight = false
@@ -633,14 +633,14 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 		}
 		const amount = activeSocket.bufferedAmount
 		if (amount === 0) return
-		const stalled = amount >= bufferedAmountSample
+		const stalled = bufferedAmountTrend !== 'drained' && amount >= bufferedAmountSample
 		// A single interval without drain can be ordinary browser/network scheduling delay.
-		if (stalled && bufferedAmountStalled) {
+		if (stalled && bufferedAmountTrend === 'stalled') {
 			failConnection(myEpoch, 'socket-error')
 			return
 		}
 		bufferedAmountSample = amount
-		bufferedAmountStalled = stalled
+		bufferedAmountTrend = stalled ? 'stalled' : undefined
 		scheduleBufferedAmountCheck(myEpoch, activeSocket)
 	}
 
@@ -657,10 +657,9 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 			bufferedAmountCheckTimer = undefined
 			return
 		}
-		// Compare before adding new bytes so a later input cannot hide drainage or postpone sampling.
-		if (bufferedAmountCheckTimer === undefined || beforeSend < bufferedAmountSample) {
-			bufferedAmountStalled = false
-		}
+		// Preserve a pre-send drop until this interval is sampled, even if input refills the queue.
+		if (bufferedAmountCheckTimer === undefined) bufferedAmountTrend = undefined
+		else if (beforeSend < bufferedAmountSample) bufferedAmountTrend = 'drained'
 		bufferedAmountSample = amount
 		if (bufferedAmountCheckTimer === undefined) scheduleBufferedAmountCheck(myEpoch, activeSocket)
 	}
