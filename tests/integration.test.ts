@@ -417,8 +417,10 @@ describe('help overlay integration', () => {
 		// Browser synthesises click ~4ms later. On a real device the overlay
 		// (higher z-index) now covers the Guide button area, so hit-testing targets
 		// the overlay element itself. Simulate this by dispatching click on the
-		// overlay with target === overlay.
-		overlay.dispatchEvent(new Event('click', { bubbles: true }))
+		// overlay with target === overlay and the browser's trusted flag.
+		const compatibilityClick = new MouseEvent('click', { bubbles: true })
+		Object.defineProperty(compatibilityClick, 'isTrusted', { value: true })
+		overlay.dispatchEvent(compatibilityClick)
 
 		// Overlay should still be open — the synthesised click must be ignored
 		expect(overlay.style.display).toBe('block')

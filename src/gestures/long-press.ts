@@ -2,7 +2,7 @@ import type { XTerminal } from '../types'
 import { haptic } from '../util/haptic'
 import { createAttachmentGuard, sendData } from '../util/terminal'
 import type { GestureLock } from './lock'
-import { resetLock, tryLock } from './lock'
+import { attachGestureLockRelease, resetLock, tryLock } from './lock'
 import { touchToCell } from './scroll'
 
 /** Hold time (ms) before emitting SGR right-click. Aligned with `src/controls/dpad.ts:88` `DPAD_LONG_PRESS_MS`. */
@@ -124,8 +124,9 @@ export function attachLongPressGesture(
 		document.body.classList.add('wt-long-press-enabled')
 		screen.addEventListener('touchstart', onTouchStart, { passive: true })
 		screen.addEventListener('touchmove', onTouchMove, { passive: true })
-		screen.addEventListener('touchend', onTouchEnd, { passive: true })
-		screen.addEventListener('touchcancel', onTouchCancel, { passive: true })
+		screen.addEventListener('touchend', onTouchEnd, { capture: true, passive: true })
+		screen.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: true })
+		attachGestureLockRelease(screen, lock)
 		screen.addEventListener('contextmenu', preventContextMenu, { passive: false })
 	}
 

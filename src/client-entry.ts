@@ -987,12 +987,14 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 				if (attachRequestId !== message.requestId || targetId !== message.targetId) return
 				if (message.reason === 'target-process-exited') {
 					enterTargetEnded()
-					return
+				} else if (message.reason === 'protocol-violation') {
+					failConnection(myEpoch, 'protocol-error')
+				} else {
+					clearTimer(snapshotDeadlineTimer)
+					snapshotDeadlineTimer = undefined
+					attachmentId = null
+					setConnectionStatus('disconnected', 'protocol-error')
 				}
-				clearTimer(snapshotDeadlineTimer)
-				snapshotDeadlineTimer = undefined
-				attachmentId = null
-				setConnectionStatus('disconnected', 'protocol-error')
 				return
 			case 'snapshot-failed':
 				if (attachRequestId === message.requestId && attachmentId === message.attachmentId)
@@ -1248,20 +1250,6 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 	function onOffline(): void {
 		suspendConnection()
 	}
-
-	function dispose(): void {
-		suspendConnection()
-		document.removeEventListener('visibilitychange', onVisibilityChange)
-		document.removeEventListener('freeze', onPageHide)
-		document.removeEventListener('resume', onPageShow)
-		window.removeEventListener('pagehide', onPageHide)
-		window.removeEventListener('pageshow', onPageShow)
-		window.removeEventListener('online', onOnline)
-		window.removeEventListener('offline', onOffline)
-		window.removeEventListener('beforeunload', dispose)
-	}
-	// Keep explicit teardown available without coupling it to a cancelable navigation event.
-	void dispose
 
 	document.addEventListener('visibilitychange', onVisibilityChange)
 	document.addEventListener('freeze', onPageHide)

@@ -2,7 +2,6 @@
 	"$schema": "https://unpkg.com/knip@latest/schema.json",
 	"entry": [
 		"src/client-entry.ts",
-		"src/overlay-entry.ts",
 		"src/asr/worklet-entry.ts",
 		"tests/**/*.test.ts",
 		"tests/**/*.spec.ts"

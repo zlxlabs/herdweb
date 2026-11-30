@@ -57,16 +57,16 @@ function legacyComposerStorageKey(): string {
 function migrateComposerStorageIfNeeded(storage: Storage, defaultTargetId: string): void {
 	const targetKey = composerStorageKey(defaultTargetId)
 	if (storage.getItem(targetKey) !== null) return
-	const single = storage.getItem(singleTargetStorageKey())
-	if (single !== null) {
-		storage.setItem(targetKey, single)
-		storage.removeItem(singleTargetStorageKey())
+	for (const sourceKey of [singleTargetStorageKey(), legacyComposerStorageKey()]) {
+		const raw = storage.getItem(sourceKey)
+		if (raw === null) continue
+		storage.setItem(targetKey, raw)
+		if (storage.getItem(targetKey) !== raw) {
+			throw new Error(`composer-migration-readback-failed: ${targetKey}`)
+		}
+		storage.removeItem(sourceKey)
 		return
 	}
-	const legacy = storage.getItem(legacyComposerStorageKey())
-	if (legacy === null) return
-	storage.setItem(targetKey, legacy)
-	storage.removeItem(legacyComposerStorageKey())
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -143,6 +143,7 @@ export interface AsrPreview {
 	close(): void
 	readonly show: (text: string) => void
 	readonly setPartial: (text: string) => void
+	readonly discardPartial: (text: string) => void
 	readonly showMessage: (message: string) => void
 	readonly setSubmissionStatus: (
 		status: 'pending' | 'unknown' | 'rejected' | 'accepted' | null,
@@ -242,7 +243,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	let pendingPartial: string | undefined
 	let partialFrame: number | undefined
 	let storageFailureShown = false
-	let currentTargetId = options.defaultTargetId
+	let currentTargetId = options.defaultTargetId?.trim() ? options.defaultTargetId : undefined
 	const openChangeHandlers = new Set<(open: boolean) => void>()
 	const heightChangeHandlers = new Set<() => void>()
 	let inputHeight = ''
@@ -266,7 +267,15 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	try {
-		migrateComposerStorageIfNeeded(window.localStorage, options.defaultTargetId)
+		if (currentTargetId === undefined) {
+			input.disabled = true
+			micButton.disabled = true
+			sendButton.disabled = true
+			throw new Error(
+				`composer-migration-target-missing: defaultTargetId for ${singleTargetStorageKey()}`,
+			)
+		}
+		migrateComposerStorageIfNeeded(window.localStorage, currentTargetId)
 	} catch (error) {
 		showStorageFailure(error)
 	}
@@ -280,11 +289,11 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		} else {
 			message.dataset.submissionStatus = status
 		}
-		message.textContent = text
+		message.textContent = currentTargetId === undefined ? DRAFT_STORAGE_FAILURE : text
 	}
 
 	function setSubmissionControls(status: 'pending' | 'unknown' | 'rejected' | null): void {
-		sendButton.disabled = status !== null
+		sendButton.disabled = currentTargetId === undefined || status !== null
 		retryButton.hidden = status !== 'unknown'
 		retryButton.disabled = status !== 'unknown'
 		abandonButton.hidden = status !== 'unknown' && status !== 'rejected'
@@ -326,7 +335,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function persistDraft(draft: string): void {
-		persistDraftFor(currentTargetId, draft)
+		if (currentTargetId !== undefined) persistDraftFor(currentTargetId, draft)
 	}
 
 	input.addEventListener('input', () => {
@@ -353,16 +362,27 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		setOpen(false)
 	}
 
-	function renderText(text: string, persist: boolean): void {
+	function clearPartial(): void {
+		if (partialFrame !== undefined) cancelAnimationFrame(partialFrame)
+		partialFrame = undefined
+		pendingPartial = undefined
+	}
+
+	function discardPartial(text: string): void {
+		clearPartial()
+		renderText(text)
+	}
+
+	function renderText(text: string): void {
 		input.value = text
 		setSubmissionStatus(null, '')
 		setOpen(true)
 		resizeInput()
-		if (persist) persistDraft(text)
 	}
 
 	function show(text: string): void {
-		renderText(text, true)
+		discardPartial(text)
+		persistDraft(text)
 	}
 
 	function setPartial(text: string): void {
@@ -370,7 +390,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		if (partialFrame !== undefined) return
 		partialFrame = requestAnimationFrame(() => {
 			partialFrame = undefined
-			if (pendingPartial !== undefined) renderText(pendingPartial, false)
+			if (pendingPartial !== undefined) renderText(pendingPartial)
 			pendingPartial = undefined
 		})
 	}
@@ -381,18 +401,17 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function getPending(): ComposerPending | null {
+		if (currentTargetId === undefined) return null
 		const stored = readComposerStore(currentTargetId)
 		return stored.kind === 'valid' ? stored.value.pending : null
 	}
 
 	function setPending(pending: ComposerPending | null): boolean {
-		return persistComposer(currentTargetId, input.value, pending)
+		return currentTargetId !== undefined && persistComposer(currentTargetId, input.value, pending)
 	}
 
 	function resetDraft(): void {
-		if (partialFrame !== undefined) cancelAnimationFrame(partialFrame)
-		partialFrame = undefined
-		pendingPartial = undefined
+		clearPartial()
 		input.value = ''
 		setSubmissionStatus(null, '')
 		resizeInput()
@@ -405,7 +424,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function restoreDraft(): void {
-		if (input.value) return
+		if (currentTargetId === undefined || input.value) return
 		const stored = readComposerStore(currentTargetId)
 		if (stored.kind === 'invalid') {
 			showRestoreFailure()
@@ -421,15 +440,19 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function setTarget(nextTargetId: string): void {
-		if (nextTargetId === currentTargetId) return
+		if (!nextTargetId.trim() || nextTargetId === currentTargetId) return
 		storageFailureShown = false
-		persistDraftFor(currentTargetId, input.value)
+		if (currentTargetId === undefined) {
+			input.disabled = false
+			micButton.disabled = false
+			sendButton.disabled = false
+		} else {
+			persistDraftFor(currentTargetId, input.value)
+		}
 		const outgoingFailed = storageFailureShown
 		currentTargetId = nextTargetId
 		storageFailureShown = false
-		if (partialFrame !== undefined) cancelAnimationFrame(partialFrame)
-		partialFrame = undefined
-		pendingPartial = undefined
+		clearPartial()
 		const stored = readComposerStore(nextTargetId)
 		if (stored.kind === 'unavailable') {
 			input.value = ''
@@ -516,6 +539,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		close: closeComposer,
 		show,
 		setPartial,
+		discardPartial,
 		showMessage,
 		setSubmissionStatus,
 		setSubmissionControls,

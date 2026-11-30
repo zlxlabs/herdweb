@@ -1,7 +1,7 @@
 import { DoubaoEngine } from '../asr/doubao/engine'
 import type { AsrEngine, AsrErrorCode } from '../asr/types'
 import type { HookRegistry } from '../hooks/registry'
-import type { ConnectionStatus, HerdwebConfig, InputActionResult, XTerminal } from '../types'
+import type { ClientConfig, ConnectionStatus, InputActionResult, XTerminal } from '../types'
 import { haptic } from '../util/haptic'
 import { conditionalFocus, isKeyboardOpen } from '../util/keyboard'
 import { onTap } from '../util/tap'
@@ -31,7 +31,7 @@ export interface MicController {
 
 interface MicControllerOptions {
 	readonly term: XTerminal
-	readonly config: HerdwebConfig
+	readonly config: ClientConfig
 	readonly hooks: HookRegistry
 	readonly engine?: AsrEngine
 	readonly closeComposerOverlays?: () => void
@@ -99,6 +99,16 @@ function joinDraft(baseDraft: string, utterance: string): string {
 		: `${baseDraft} ${utterance}`
 }
 
+function hasUnfinishedRecording(state: MicState): boolean {
+	return (
+		state === 'permission-requesting' ||
+		state === 'connecting' ||
+		state === 'recording' ||
+		state === 'stopping' ||
+		state === 'waiting-final'
+	)
+}
+
 /** Tap-to-toggle controller: the only writer of the UI state is transition(). */
 export function createMicController(options: MicControllerOptions): MicController | undefined {
 	if (!options.config.asr.enabled) return undefined
@@ -129,6 +139,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 	let engineUnsubscribers: Array<() => void> = []
 	let appliedSeq = Number.NEGATIVE_INFINITY
 	let pendingAction: 'send' | undefined
+	let sendClaim: (() => boolean) | undefined
 	let pendingSubmission: ComposerPending | null = preview.getPending()
 	let resultDeadlineTimer: ReturnType<typeof setTimeout> | undefined
 	let connectionEpoch = 0
@@ -381,7 +392,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		if (hadText) transition(['error'], 'preview', 'error-preview')
 	}
 
-	function cancelSession(sessionGeneration: number): void {
+	function cancelSession(sessionGeneration: number, preservedDraft?: string): void {
 		if (disposed || sessionGeneration !== generation || currentState === 'idle') return
 		pendingAction = undefined
 		clearTimers()
@@ -398,28 +409,23 @@ export function createMicController(options: MicControllerOptions): MicControlle
 			'cancelled',
 			'cancel',
 		)
-		preview.clear()
+		if (preservedDraft === undefined) preview.clear()
+		else preview.discardPartial(preservedDraft)
 		baseDraft = ''
 		stopEngine()
 		generation++
 		cleanupSession()
 		transition(['cancelled'], 'idle', 'cancelled-idle')
-		setComposerExpanded(false)
+		setComposerExpanded(preservedDraft !== undefined)
 	}
 
 	function setTarget(nextTargetId: string): void {
 		if (disposed || nextTargetId === currentTargetId) return
 		currentTargetId = nextTargetId
+		generation++
 		pendingAction = undefined
 		clearResultDeadline()
-		if (
-			currentState === 'permission-requesting' ||
-			currentState === 'connecting' ||
-			currentState === 'recording' ||
-			currentState === 'stopping' ||
-			currentState === 'waiting-final'
-		) {
-			generation++
+		if (hasUnfinishedRecording(currentState)) {
 			cleanupSession()
 			stopEngine()
 			transition(
@@ -445,13 +451,14 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		}
 	}
 
-	function finishPreview(sessionGeneration: number): void {
+	function finishPreview(sessionGeneration: number, text: string): void {
 		if (disposed || sessionGeneration !== generation || currentState !== 'waiting-final') return
 		const shouldSend = pendingAction === 'send'
 		pendingAction = undefined
 		generation++
 		cleanupSession()
-		transition(['waiting-final'], 'preview', 'final-timeout')
+		preview.show(text)
+		transition(['waiting-final'], 'preview', 'final-ready')
 		preview.showMessage('Ready to send. Edit the text or cancel.')
 		if (shouldSend) confirmPreview()
 	}
@@ -462,8 +469,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 			if (sequence <= appliedSeq) return
 			appliedSeq = sequence
 		}
-		preview.show(joinDraft(baseDraft, text))
-		if (currentState === 'waiting-final') finishPreview(sessionGeneration)
+		finishPreview(sessionGeneration, joinDraft(baseDraft, text))
 	}
 
 	function stopRecording(sessionGeneration: number): void {
@@ -473,7 +479,10 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		transition(['recording'], 'stopping', 'tap')
 		transition(['stopping'], 'waiting-final', 'stop-requested')
 		preview.showMessage('Finishing…')
-		finalTimer = setTimeout(() => finishPreview(sessionGeneration), WAITING_FINAL_TIMEOUT_MS)
+		finalTimer = setTimeout(
+			() => finishPreview(sessionGeneration, preview.getText()),
+			WAITING_FINAL_TIMEOUT_MS,
+		)
 		void engine.stop().catch((error: unknown) => {
 			console.error('herdweb: ASR stop failed', error)
 			if (currentState === 'waiting-final') showError('socket-closed', sessionGeneration)
@@ -595,13 +604,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 			return
 		}
 		if (currentState !== 'preview' && currentState !== 'idle') return
-		if (
-			pendingSubmission?.status === 'pending' ||
-			pendingSubmission?.status === 'unknown' ||
-			pendingSubmission?.status === 'rejected'
-		) {
-			return
-		}
+		if (pendingSubmission || sendClaim?.()) return
 		const sessionGeneration = generation
 		const sourceText = preview.getText()
 		if (!sourceText) {
@@ -612,8 +615,16 @@ export function createMicController(options: MicControllerOptions): MicControlle
 			preview.showMessage('Not sent — still syncing.')
 			return
 		}
-		const isGenerationCurrent = createAttachmentGuard(options.term)
-		void (async () => {
+		const isAttachmentCurrent = createAttachmentGuard(options.term)
+		// A stale claim must not block a new draft or release its replacement.
+		const claim = () => canSendComposerText(sessionGeneration) && isAttachmentCurrent()
+		sendClaim = claim
+		void sendComposerText(sourceText, claim)
+	}
+
+	async function sendComposerText(sourceText: string, claim: () => boolean): Promise<void> {
+		let data: string
+		try {
 			const before = await options.hooks.runBeforeSendData({
 				term: options.term,
 				config: options.config,
@@ -622,15 +633,13 @@ export function createMicController(options: MicControllerOptions): MicControlle
 				kbWasOpen: false,
 				data: sourceText,
 			})
-			if (!canSendComposerText(sessionGeneration) || !options.term.isConnected()) return
-			if (!isGenerationCurrent()) return
-			if (before.blocked) return
+			if (sendClaim !== claim || !claim() || !options.term.isConnected() || before.blocked) return
 			const body = sanitizeVoiceText(before.data)
 			if (!body) {
 				preview.showMessage('Speech contained no printable text.')
 				return
 			}
-			const data = options.config.asr.autoEnter ? `${body}\r` : body
+			data = options.config.asr.autoEnter ? `${body}\r` : body
 			const sessionId = options.term.getSessionId()
 			if (sessionId === null) {
 				preview.showMessage('Not sent — still syncing.')
@@ -644,27 +653,22 @@ export function createMicController(options: MicControllerOptions): MicControlle
 				status: 'pending',
 			}
 			if (!persistPending(submission)) return
-			const sent = sendPendingAction(submission)
-			if (!sent) return
-			await options.hooks.runAfterSendData({
-				term: options.term,
-				config: options.config,
-				source: 'toolbar',
-				actionType: 'voice-input',
-				kbWasOpen: false,
-				data,
-			})
-		})()
+			if (!sendPendingAction(submission)) return
+		} finally {
+			if (sendClaim === claim) sendClaim = undefined
+		}
+		await options.hooks.runAfterSendData({
+			term: options.term,
+			config: options.config,
+			source: 'toolbar',
+			actionType: 'voice-input',
+			kbWasOpen: false,
+			data,
+		})
 	}
 
 	function cancelPreview(): void {
-		if (
-			currentState === 'permission-requesting' ||
-			currentState === 'connecting' ||
-			currentState === 'recording' ||
-			currentState === 'stopping' ||
-			currentState === 'waiting-final'
-		) {
+		if (hasUnfinishedRecording(currentState)) {
 			cancelSession(generation)
 			return
 		}
@@ -691,12 +695,9 @@ export function createMicController(options: MicControllerOptions): MicControlle
 
 	function onVisibilityChange(): void {
 		if (document.visibilityState !== 'hidden') return
-		if (currentState !== 'idle') {
-			const preservedDraft = baseDraft
-			cancelSession(generation)
-			if (preservedDraft) preview.show(preservedDraft)
+		if (hasUnfinishedRecording(currentState)) {
+			cancelSession(generation, baseDraft)
 			preview.showMessage('Recording cancelled because the app went into the background.')
-			setComposerExpanded(true)
 		}
 		void createdEngine?.releaseCapture().catch((error: unknown) => {
 			console.error('herdweb: ASR capture release failed', error)
@@ -742,7 +743,9 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		attachMicButton(button) {
 			if (buttonDisposers.has(button)) return
 			suppressSynthesisedMouse(button)
-			onTap(button, tapToggle)
+			onTap(button, () => {
+				if (!button.disabled) tapToggle()
+			})
 			button.setAttribute('aria-label', 'Toggle microphone')
 			button.setAttribute('aria-pressed', 'false')
 			button.dataset.micState = 'idle'

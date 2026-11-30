@@ -217,8 +217,8 @@ test('subscribe rejects show failure status and reset toggle without POST subscr
 	toggle.dispatchEvent(new Event('change', { bubbles: true }))
 	await new Promise((resolve) => setTimeout(resolve, 50))
 
-	expect(status.textContent).toContain('订阅失败')
-	expect(toggle.checked).toBe(false)
+	expect(status.textContent).toBe('订阅失败（见浏览器控制台）')
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
 	expect(
 		fetchMock.mock.calls.some(
 			([url, init]) =>
@@ -292,7 +292,7 @@ test('subscribe rolls back local subscription when POST rejects', async () => {
 	await new Promise((resolve) => setTimeout(resolve, 50))
 
 	expect(unsubscribe).toHaveBeenCalled()
-	expect(toggle.checked).toBe(false)
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
 })
 
 test('test button POSTs to /api/push/test', async () => {
@@ -343,6 +343,10 @@ test('test button POSTs to /api/push/test', async () => {
 				typeof url === 'string' && url.endsWith('/api/push/test') && init?.method === 'POST',
 		),
 	).toBe(true)
+	expect(panel.element.querySelector('.wt-notify-action-status')?.textContent).toBe(
+		'Test event sent',
+	)
+	expect(panel.element.querySelector('.wt-notify-status')?.textContent).toBe('Not subscribed')
 })
 
 test('refreshToggle uses explicit scope and ignores ready', async () => {
@@ -371,9 +375,8 @@ test('refreshToggle uses explicit scope and ignores ready', async () => {
 	const status = panel.element.querySelector<HTMLParagraphElement>('.wt-notify-status')
 	if (!toggle || !status) throw new Error('missing panel elements')
 
-	expect(toggle.disabled).toBe(false)
-	expect(status.textContent).not.toContain('unavailable')
-	expect(status.textContent).not.toContain('timed out')
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
+	expect(status.textContent).toBe('Not subscribed')
 	vi.useRealTimers()
 })
 
@@ -473,8 +476,8 @@ test('refreshToggle times out when scoped registration never becomes active', as
 
 	await vi.advanceTimersByTimeAsync(15_000)
 
-	expect(toggle.disabled).toBe(true)
-	expect(status.textContent).toContain('timed out')
+	expect(toggle).toMatchObject({ checked: false, disabled: true })
+	expect(status.textContent).toBe('Service worker unavailable or timed out')
 	vi.useRealTimers()
 })
 
@@ -572,20 +575,24 @@ for (const { name, setup, advanceMs, expected, settle } of SW_STATUS_CASES) {
 	})
 }
 
-test('service worker check button registers with base path and refreshes toggle', async () => {
+test.each([false, true])('service worker activates after reopen timeout: %s', async (reopened) => {
+	vi.useFakeTimers()
 	const registration = {
 		active: {},
 		pushManager: {
 			getSubscription: vi.fn().mockResolvedValue(null),
 		},
 	}
-	const register = vi.fn().mockResolvedValue(registration)
+	let finishRegister!: () => void
+	const register = vi.fn(
+		() =>
+			new Promise<typeof registration>((resolve) => {
+				finishRegister = () => resolve(registration)
+			}),
+	)
+	const getRegistration = vi.fn().mockResolvedValue(reopened ? null : registration)
 	Object.defineProperty(navigator, 'serviceWorker', {
-		value: {
-			ready: Promise.resolve(registration),
-			getRegistration: vi.fn().mockResolvedValue(registration),
-			register,
-		},
+		value: { ready: Promise.resolve(registration), getRegistration, register },
 		configurable: true,
 	})
 
@@ -595,19 +602,33 @@ test('service worker check button registers with base path and refreshes toggle'
 	})
 	document.body.appendChild(panel.element)
 	panel.open()
-	await new Promise((resolve) => setTimeout(resolve, 50))
+	await vi.advanceTimersByTimeAsync(0)
 
 	const toggle = panel.element.querySelector<HTMLInputElement>('.wt-notify-toggle')
-	const swStatus = panel.element.querySelector<HTMLParagraphElement>('.wt-notify-sw-status')
-	const swCheckBtn = panel.element.querySelector<HTMLButtonElement>('.wt-notify-sw-check')
-	if (!toggle || !swStatus || !swCheckBtn) throw new Error('missing service worker elements')
+	const status = panel.element.querySelector('.wt-notify-status')
+	const swStatus = panel.element.querySelector('.wt-notify-sw-status')
+	const swCheckBtn = panel.element.querySelector('.wt-notify-sw-check')
+	if (!toggle || !status || !swStatus || !swCheckBtn)
+		throw new Error('missing service worker elements')
 
 	swCheckBtn.dispatchEvent(new Event('touchend', { bubbles: true }))
-	await new Promise((resolve) => setTimeout(resolve, 50))
-
 	expect(register).toHaveBeenCalledWith('/agent/sw.js', { scope: '/agent' })
-	expect(toggle.disabled).toBe(false)
+	if (reopened) {
+		panel.close()
+		panel.open()
+		await vi.advanceTimersByTimeAsync(15_000)
+		expect(toggle).toMatchObject({ checked: false, disabled: true })
+		expect(status.textContent).toBe('Service worker unavailable or timed out')
+		expect(registration.pushManager.getSubscription).not.toHaveBeenCalled()
+		getRegistration.mockResolvedValue(registration)
+	}
+	finishRegister()
+	await vi.runAllTimersAsync()
+
 	expect(swStatus.textContent).toBe('Service Worker：已激活')
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
+	expect(status.textContent).toBe('Not subscribed')
+	expect(registration.pushManager.getSubscription).toHaveBeenCalledTimes(1)
 })
 
 test('service worker check button waits for an active scoped registration', async () => {
@@ -648,9 +669,9 @@ test('service worker check button waits for an active scoped registration', asyn
 	await vi.runAllTimersAsync()
 
 	expect(register).toHaveBeenCalledWith('/agent/sw.js', { scope: '/agent' })
-	expect(swStatus.textContent).toBe('Service Worker：未注册')
-	expect(status.textContent).toBe('SW 注册失败或超时')
-	expect(toggle.disabled).toBe(true)
+	expect(swStatus.textContent).toBe('Service Worker：未注册（注册失败或超时）')
+	expect(status.textContent).toBe('Not subscribed')
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
 	vi.useRealTimers()
 })
 
@@ -780,7 +801,7 @@ test('perm check button requests permission and updates the permission line', as
 	await new Promise((resolve) => setTimeout(resolve, 50))
 
 	expect(notificationMock.requestPermission).toHaveBeenCalled()
-	expect(permStatus.textContent).toBe('通知权限：已允许')
+	expect(permStatus.textContent).toBe('权限已允许，可打开推送开关')
 })
 
 test('denied permission shows site-settings guidance', async () => {
@@ -794,7 +815,7 @@ test('denied permission shows site-settings guidance', async () => {
 	document.body.appendChild(panel.element)
 	panel.open()
 
-	const status = panel.element.querySelector<HTMLParagraphElement>('.wt-notify-status')
+	const status = panel.element.querySelector<HTMLParagraphElement>('.wt-notify-perm-status')
 	const permCheckBtn = panel.element.querySelector<HTMLButtonElement>('.wt-notify-perm-check')
 	if (!status || !permCheckBtn) throw new Error('missing panel elements')
 
@@ -901,8 +922,9 @@ test('a failed PUT rolls the away-mode toggle back to the server state', async (
 	await new Promise((resolve) => setTimeout(resolve, 50))
 
 	expect(toggle.checked).toBe(false)
-	const status = panel.element.querySelector<HTMLParagraphElement>('.wt-notify-status')
+	const status = panel.element.querySelector<HTMLParagraphElement>('.wt-notify-action-status')
 	expect(status?.textContent).toContain('Away mode update failed')
+	expect(panel.element.querySelector('.wt-notify-status')?.textContent).toBe('Not subscribed')
 })
 
 test('away mode uses the base path when joining the settings URL', async () => {

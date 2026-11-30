@@ -102,6 +102,7 @@ const flagDefs: readonly FlagDef[] = [
 		validCommands: ['serve'],
 		takesValue: true,
 		apply(value, state) {
+			if (!value?.trim()) return 'Missing value for --host'
 			state.host = value
 			return undefined
 		},

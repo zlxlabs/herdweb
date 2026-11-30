@@ -1,19 +1,17 @@
 # Module Layout
 
-> Moved verbatim from `AGENTS.md` on 2026-08-28 (rules slim). Section body below is unchanged.
+> Originally moved from `AGENTS.md` on 2026-08-28 (rules slim).
 
 ## Module Layout
 
 Browser overlay (bundled to the client via esbuild):
 
 - `src/client-entry.ts` — IIFE entry point esbuild bundles into the served client (wires xterm + WebSocket to the overlay; term bridge implements keyboard suppression via `inputmode="none"`)
-- `src/overlay-entry.ts` — alternate IIFE entry that re-exports `init`/`createHookRegistry` from `index` (embedding/coverage entry, not the bundle entry)
 - `src/index.ts` — overlay bootstrap: waitForTerm then init overlay
-- `src/config.ts` — defaults, defineConfig, deepMerge
+- `src/config.ts` — defaults (including `defaultDrawerButtons`), defineConfig, deepMerge
 - `src/types.ts` — all shared types
 - `src/toolbar/` — toolbar DOM + button definitions
 - `src/drawer/drawer.ts` — command drawer with sectioned grid (optional `section` headings)
-- `src/drawer/commands.ts` — re-exports defaultDrawerButtons from config
 - `src/gestures/` — swipe, pinch, scroll detection + gesture lock
 - `src/controls/` — help overlay, combo picker, floating buttons, scroll buttons, keyboard controller, d-pad
 - `src/controls/keyboard-controller.ts` — keyboard sovereignty: three-signal state controller (`inputPermission`/`textareaFocus`/`keyboardVisible`), escape hatch, fail-loud overlay; also exports the shared touchend focus-steal guard
