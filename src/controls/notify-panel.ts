@@ -304,19 +304,25 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		}
 	}
 
+	let toggleVersion = 0
+	let toggleBusy = false
+
 	async function refreshToggle(): Promise<void> {
+		if (toggleBusy) return
+		const version = ++toggleVersion
 		toggle.disabled = true
 		const registration = await getRegistration()
+		if (version !== toggleVersion) return
 		if (!registration) {
 			toggle.checked = false
-			toggle.disabled = true
 			setStatus('Service worker unavailable or timed out')
 			return
 		}
-		toggle.disabled = false
 		const sub = await registration.pushManager.getSubscription()
+		if (version !== toggleVersion) return
 		toggle.checked = sub !== null
 		setStatus(sub ? 'Subscribed' : 'Not subscribed')
+		toggle.disabled = false
 	}
 
 	async function refreshSwStatus(): Promise<ServiceWorkerRegistration | null> {
@@ -393,7 +399,6 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 
 	async function unsubscribe(): Promise<void> {
 		toggle.checked = true
-		toggle.disabled = true
 		let browserDone = false
 		try {
 			const registration = await getRegistration()
@@ -424,12 +429,10 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 			const reason = error instanceof Error ? error.message : String(error)
 			setStatus(
 				browserDone
-					? `浏览器已退订，服务端清理失败（${reason}）——下次推送时会自动清除`
+					? `浏览器已退订，服务端清理失败（${reason}）——推送确认订阅失效后会自动清除`
 					: `退订失败：${reason}`,
 			)
 			return
-		} finally {
-			toggle.disabled = false
 		}
 		refreshPermStatus()
 		setStatus('Not subscribed')
@@ -462,13 +465,14 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 	// flips checkbox.checked on the synthesised click, so onTap always reads the
 	// pre-flip value and runs the wrong subscribe/unsubscribe branch.
 	toggle.addEventListener('change', () => {
-		void (async () => {
-			if (toggle.checked) {
-				await subscribe()
-			} else {
-				await unsubscribe()
-			}
-		})()
+		if (toggleBusy) return
+		toggleBusy = true
+		++toggleVersion
+		toggle.disabled = true
+		void (toggle.checked ? subscribe() : unsubscribe()).finally(() => {
+			toggleBusy = false
+			toggle.disabled = false
+		})
 	})
 
 	awayToggle.addEventListener('change', () => {
@@ -509,6 +513,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 			const permission = await Notification.requestPermission()
 			refreshPermStatus()
 			await refreshToggle()
+			if (toggleBusy) return
 			if (permission === 'denied') {
 				setStatus('浏览器已拒绝通知：地址栏锁图标 → 站点设置 → 通知 → 允许，改完回来再点本按钮')
 			} else if (permission === 'granted') {
@@ -527,6 +532,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 					scope: deps.basePath,
 				})
 				const registration = await refreshSwStatus()
+				if (toggleBusy) return
 				if (!registration) {
 					toggle.checked = false
 					toggle.disabled = true

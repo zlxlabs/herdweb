@@ -18,13 +18,7 @@ const DELETE_BODY = new TextEncoder().encode('{"endpoint":"https://push.example/
 beforeEach(() => GlobalRegistrator.register())
 afterEach(() => GlobalRegistrator.unregister())
 
-function mount(getSubscription: () => Promise<unknown>): {
-	app: Hono
-	stateDir: string
-	panel: ReturnType<typeof createNotifyPanel>
-	deleteRequests: Request[]
-	deleteStatuses: number[]
-} {
+function mount(getSubscription: () => Promise<unknown>, subscribe = vi.fn()) {
 	const stateDir = mkdtempSync(join(tmpdir(), 'herdweb-unsubscribe-'))
 	const notifyService = createNotifyService({ stateDir, historyLimit: 20, sendPush: vi.fn() })
 	onTestFinished(() => {
@@ -43,7 +37,9 @@ function mount(getSubscription: () => Promise<unknown>): {
 		isAllowedOrigin: () => true,
 	})
 	Object.defineProperty(navigator, 'serviceWorker', {
-		value: { getRegistration: async () => ({ active: {}, pushManager: { getSubscription } }) },
+		value: {
+			getRegistration: async () => ({ active: {}, pushManager: { getSubscription, subscribe } }),
+		},
 		configurable: true,
 	})
 	const deleteRequests: Request[] = []
@@ -81,7 +77,7 @@ test.each([
 		'success',
 		'null',
 		429,
-		'浏览器已退订，服务端清理失败（服务端 HTTP 429）——下次推送时会自动清除',
+		'浏览器已退订，服务端清理失败（服务端 HTTP 429）——推送确认订阅失效后会自动清除',
 		false,
 		1,
 	],
@@ -151,7 +147,7 @@ test('browser success and a rejected DELETE keeps the ledger and shows cleanup f
 	toggle.click()
 	await vi.waitFor(() =>
 		expect(status.textContent).toBe(
-			'浏览器已退订，服务端清理失败（network offline）——下次推送时会自动清除',
+			'浏览器已退订，服务端清理失败（network offline）——推送确认订阅失效后会自动清除',
 		),
 	)
 	expect(toggle.checked).toBe(false)
@@ -192,22 +188,60 @@ test.each([
 	expect(record.unsubscribe).toHaveBeenCalledTimes(2)
 })
 
-test('reopen stays unsubscribed once the browser subscription is already gone', async () => {
+test('reopen cannot supersede a pending DELETE after the browser subscription is gone', async () => {
 	const record = { endpoint: ENDPOINT, unsubscribe: vi.fn().mockResolvedValue(false) }
-	const reads: Array<typeof record | null> = [record, record, null]
-	const { stateDir, panel } = mount(
-		async () => (reads.length > 1 ? reads.shift() : reads[0]) ?? null,
-	)
+	const replacement = { endpoint: `${ENDPOINT}/new`, getKey: () => new Uint8Array([1]).buffer }
+	const subscribe = vi.fn().mockResolvedValue(replacement)
+	let releaseDelete!: () => void
+	const pending = new Promise<void>((resolve) => {
+		releaseDelete = resolve
+	})
+	const getSubscription = vi
+		.fn(async (): Promise<unknown> => (subscribe.mock.calls.length ? replacement : null))
+		.mockReturnValueOnce(pending.then(() => record))
+		.mockResolvedValueOnce(record)
+		.mockResolvedValueOnce(record)
+	const { app, stateDir, panel, deleteStatuses } = mount(getSubscription, subscribe)
+	Object.defineProperty(globalThis, 'Notification', {
+		value: { permission: 'granted', requestPermission: async () => 'granted' },
+		configurable: true,
+	})
+	const route = app.fetch
+	let postStatus: number | undefined
+	vi.spyOn(app, 'fetch').mockImplementation(async (request) => {
+		const response = await route(request)
+		if (request.method === 'DELETE') await pending
+		if (request.method === 'POST') postStatus = response.status
+		return response
+	})
+	panel.open() // The first refresh holds a stale subscription snapshot until DELETE completes.
+	await setImmediate()
+	panel.close()
 	panel.open()
 	await setImmediate()
 	const { toggle, status } = parts(panel)
 	toggle.click()
-	await vi.waitFor(() => expect(status.textContent).toBe('Not subscribed'))
-	expect(readSubscriptions(stateDir)).toEqual([])
+	await vi.waitFor(() => expect(readSubscriptions(stateDir)).toEqual([]))
+	panel.close()
+	panel.open()
+	await setImmediate()
+	expect(toggle.disabled).toBe(true)
+	toggle.click()
+	expect(subscribe).not.toHaveBeenCalled()
+	releaseDelete()
+	await vi.waitFor(() => expect(toggle.disabled).toBe(false))
+	expect(deleteStatuses).toEqual([204])
+	expect(status.textContent).toBe('Not subscribed')
+	expect(toggle.checked).toBe(false)
 	panel.close()
 	panel.open()
 	await setImmediate()
 	expect(status.textContent).toBe('Not subscribed')
 	expect(toggle.checked).toBe(false)
 	expect(record.unsubscribe).toHaveBeenCalledTimes(1)
+	toggle.click()
+	await vi.waitFor(() => expect(status.textContent).toBe('Subscribed'))
+	expect(toggle.checked).toBe(true)
+	expect(postStatus).toBe(201)
+	expect(readSubscriptions(stateDir)).toMatchObject([{ endpoint: replacement.endpoint }])
 })
