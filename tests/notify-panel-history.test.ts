@@ -159,6 +159,16 @@ test('refresh button re-fetches history and explicit URLs carry targetId', async
 	})
 })
 
+function deferred<T>() {
+	let resolve!: (value: T) => void
+	let reject!: (error: Error) => void
+	const promise = new Promise<T>((fulfill, fail) => {
+		resolve = fulfill
+		reject = fail
+	})
+	return { promise, resolve, reject }
+}
+
 test.each(['resolves', 'rejects', 'returns HTTP 503'] as const)(
 	'ignores stale alpha request that %s after beta',
 	async (outcome) => {
@@ -166,8 +176,8 @@ test.each(['resolves', 'rejects', 'returns HTTP 503'] as const)(
 		const eventBody = (target: string) => ({
 			events: [{ v: 1, id: target, kind: 'done', title: target, ts: 1 }],
 		})
-		const alphaBody = Promise.withResolvers<ReturnType<typeof eventBody>>()
-		const alphaError = Promise.withResolvers<{ ok: false; status: number }>()
+		const alphaBody = deferred<ReturnType<typeof eventBody>>()
+		const alphaError = deferred<{ ok: false; status: number }>()
 		const readAlpha = vi.fn(() => alphaBody.promise)
 		const fetchMock = vi.fn(async (url: string) => {
 			if (url === '/agent/api/events/history?targetId=alpha') {
@@ -193,7 +203,7 @@ test.each(['resolves', 'rejects', 'returns HTTP 503'] as const)(
 		target = 'beta'
 		const refresh = panel.element.querySelector<HTMLButtonElement>('.wt-notify-history-refresh')
 		if (!refresh) throw new Error('missing refresh button')
-		refresh.click()
+		refresh.dispatchEvent(new Event('touchend', { bubbles: true }))
 		await setImmediate()
 		expect(fetchMock.mock.calls.filter(([url]) => url.includes('/api/events/history'))).toEqual([
 			['/agent/api/events/history?targetId=alpha'],
