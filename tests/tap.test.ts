@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { XTerminal } from '../src/types'
 import { _resetTouchGuard, onAttachmentTap, onTap } from '../src/util/tap'
 
@@ -23,6 +23,11 @@ describe('onTap', () => {
 		_resetTouchGuard()
 	})
 
+	afterEach(() => {
+		document.body.replaceChildren()
+		vi.useRealTimers()
+	})
+
 	test('fires handler on click', () => {
 		const element = document.createElement('button')
 		const handler = vi.fn()
@@ -43,6 +48,7 @@ describe('onTap', () => {
 		const element = document.createElement('button')
 		const handler = vi.fn()
 		onTap(element, handler)
+		document.body.append(element)
 		element.dispatchEvent(new TouchEvent('touchend'))
 		element.click()
 		expect(handler).toHaveBeenCalledOnce()
@@ -51,58 +57,73 @@ describe('onTap', () => {
 	test('touchend does not call preventDefault', () => {
 		const element = document.createElement('button')
 		onTap(element, () => {})
-		const event = new TouchEvent('touchend')
+		const event = new TouchEvent('touchend', { cancelable: true })
 		element.dispatchEvent(event)
 		expect(event.defaultPrevented).toBe(false)
 	})
 
-	test('click fires again after guard timeout', () => {
+	test('first click is consumed even after the old timeout; second click is allowed', () => {
 		vi.useFakeTimers()
 		const element = document.createElement('button')
 		const handler = vi.fn()
 		onTap(element, handler)
+		document.body.append(element)
 
 		element.dispatchEvent(new TouchEvent('touchend'))
+		vi.advanceTimersByTime(450)
+		element.click()
 		expect(handler).toHaveBeenCalledOnce()
-
-		vi.advanceTimersByTime(400)
 		element.click()
 		expect(handler).toHaveBeenCalledTimes(2)
-
-		vi.useRealTimers()
 	})
 
-	test('touchend on element A suppresses click on element B', () => {
+	test('touchend on element A suppresses the whole click on element B and its parent', () => {
+		vi.useFakeTimers()
 		const a = document.createElement('button')
+		const backdrop = document.createElement('div')
 		const b = document.createElement('button')
 		const handlerA = vi.fn()
 		const handlerB = vi.fn()
+		const handlerBackdrop = vi.fn()
 		onTap(a, handlerA)
 		onTap(b, handlerB)
+		onTap(backdrop, handlerBackdrop)
+		backdrop.append(b)
+		document.body.append(a, backdrop)
 
 		a.dispatchEvent(new TouchEvent('touchend'))
-		b.dispatchEvent(new Event('click'))
+		vi.advanceTimersByTime(450)
+		b.click()
 
 		expect(handlerA).toHaveBeenCalledOnce()
 		expect(handlerB).not.toHaveBeenCalled()
+		expect(handlerBackdrop).not.toHaveBeenCalled()
 	})
 
-	test('cross-element click works after guard timeout', () => {
-		vi.useFakeTimers()
+	test('click outside any tap control still consumes the pending click', () => {
 		const a = document.createElement('button')
-		const b = document.createElement('button')
-		const handlerA = vi.fn()
-		const handlerB = vi.fn()
-		onTap(a, handlerA)
-		onTap(b, handlerB)
-
+		const handler = vi.fn()
+		onTap(a, handler)
+		document.body.append(a)
 		a.dispatchEvent(new TouchEvent('touchend'))
-		vi.advanceTimersByTime(400)
-		b.dispatchEvent(new Event('click'))
+		document.body.click()
+		a.click()
+		expect(handler).toHaveBeenCalledTimes(2)
+	})
 
-		expect(handlerB).toHaveBeenCalledOnce()
-
-		vi.useRealTimers()
+	test.each([
+		new TouchEvent('touchstart', { bubbles: true }),
+		new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }),
+		new KeyboardEvent('keydown', { bubbles: true }),
+	])('a new $type clears a pending click that never arrived', (input) => {
+		const a = document.createElement('button')
+		const handler = vi.fn()
+		onTap(a, handler)
+		document.body.append(a)
+		a.dispatchEvent(new TouchEvent('touchend'))
+		a.dispatchEvent(input)
+		a.click()
+		expect(handler).toHaveBeenCalledTimes(2)
 	})
 })
 

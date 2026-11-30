@@ -127,9 +127,7 @@ test('synthesised click from tap() hits backdrop (regression guard)', async ({ p
 
 	const toggle = page.locator('#wt-toolbar button', { hasText: '☰' })
 	await toggle.tap()
-	await page.waitForTimeout(200)
-
-	const clicks = await page.evaluate(
+	const clicks = () => page.evaluate(
 		() =>
 			(
 				window as unknown as {
@@ -142,10 +140,11 @@ test('synthesised click from tap() hits backdrop (regression guard)', async ({ p
 				}
 			).__synthesisedClicks,
 	)
-	// Synthesised click must be dispatched over the backdrop coordinates
-	expect(clicks.length).toBeGreaterThan(0)
-	expect(clicks[0]?.isTrusted).toBe(true)
-	expect(clicks[0]?.elementIdAtPoint).toBe('wt-backdrop')
+	await expect.poll(clicks).not.toHaveLength(0)
+	const [click] = await clicks()
+	// The first compatibility click must be trusted and over the backdrop.
+	expect(click?.isTrusted).toBe(true)
+	expect(click?.elementIdAtPoint).toBe('wt-backdrop')
 
 	// But the drawer should still be open (guard blocked the close)
 	await expect(page.locator('#wt-drawer')).toHaveClass(/open/)
