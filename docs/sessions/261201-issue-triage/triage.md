@@ -179,3 +179,5 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - 04:25 盯守纠偏：grok-pi（R249b）降级为参考意见，不作正式终审。降级原因：原生 codex 两轮均被 OpenAI 内容过滤中断（推测由本地跑服务端子进程测试并回显日志触发）。改派原生 codex 重审 R249c：限读码 + 纯单元测试、禁本地跑子进程类测试、先写报告骨架。#249 合并以 R249c 结论为准。
 - 04:40 R255（K6）通过 → #255 ready；存量 P2 开 #257。R256（K7a）阻断 → resume。K4 resume 已派。
 - 05:00 R249c 原生 codex 重审完成（读码为主、不本地跑子进程测试，未再触发内容过滤）→ 阻断 P2 → K1 resume。K5 resume 中途范围申请 seq1/2（3 个测试夹具标 isTrusted）已批。
+- 05:20 K5 resume 交付（b791e8a+0cdb952，tap.ts 两行）→ 复审 R252b；K2 resume 交付（d8da5bf）→ 复审 R251b；K4 resume 交付（c6aa816）→ 复审 R253b。grok-pi 参考审（R249b）结论「可合并」，与原生 codex R249c 阻断分歧（同一 v1 default 问题，grok 判可接受）；以 codex 为准。R249b 另证 `serve document route` 三例在 base/head 均通过，非 #249 引入。
+- 流程摩擦（待收尾汇总）：K4 resume 预检显示 `would_dispatch:codex-pi-sol`，实际由 `cursor-pi` 执行（容量降级），与简报「实现卡显式 codex-pi-sol」不一致；`delegate resume` 未提供 `--executor` 固定时会自动降级。
