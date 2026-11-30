@@ -57,16 +57,16 @@ function legacyComposerStorageKey(): string {
 function migrateComposerStorageIfNeeded(storage: Storage, defaultTargetId: string): void {
 	const targetKey = composerStorageKey(defaultTargetId)
 	if (storage.getItem(targetKey) !== null) return
-	const single = storage.getItem(singleTargetStorageKey())
-	if (single !== null) {
-		storage.setItem(targetKey, single)
-		storage.removeItem(singleTargetStorageKey())
+	for (const sourceKey of [singleTargetStorageKey(), legacyComposerStorageKey()]) {
+		const raw = storage.getItem(sourceKey)
+		if (raw === null) continue
+		storage.setItem(targetKey, raw)
+		if (storage.getItem(targetKey) !== raw) {
+			throw new Error(`composer-migration-readback-failed: ${targetKey}`)
+		}
+		storage.removeItem(sourceKey)
 		return
 	}
-	const legacy = storage.getItem(legacyComposerStorageKey())
-	if (legacy === null) return
-	storage.setItem(targetKey, legacy)
-	storage.removeItem(legacyComposerStorageKey())
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -143,6 +143,7 @@ export interface AsrPreview {
 	close(): void
 	readonly show: (text: string) => void
 	readonly setPartial: (text: string) => void
+	readonly discardPartial: (text: string) => void
 	readonly showMessage: (message: string) => void
 	readonly setSubmissionStatus: (
 		status: 'pending' | 'unknown' | 'rejected' | 'accepted' | null,
@@ -183,6 +184,11 @@ function createMicIcon(): SVGSVGElement {
 
 /** Create the two-layer voice composer; opening it never focuses or starts ASR. */
 export function createAsrPreview(options: { readonly defaultTargetId: string }): AsrPreview {
+	if (!options.defaultTargetId?.trim()) {
+		throw new Error(
+			`composer-migration-target-missing: defaultTargetId for ${singleTargetStorageKey()}`,
+		)
+	}
 	const element = el('div', {
 		id: 'wt-asr-composer',
 		role: 'dialog',
@@ -353,16 +359,27 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		setOpen(false)
 	}
 
-	function renderText(text: string, persist: boolean): void {
+	function clearPartial(): void {
+		if (partialFrame !== undefined) cancelAnimationFrame(partialFrame)
+		partialFrame = undefined
+		pendingPartial = undefined
+	}
+
+	function discardPartial(text: string): void {
+		clearPartial()
+		renderText(text)
+	}
+
+	function renderText(text: string): void {
 		input.value = text
 		setSubmissionStatus(null, '')
 		setOpen(true)
 		resizeInput()
-		if (persist) persistDraft(text)
 	}
 
 	function show(text: string): void {
-		renderText(text, true)
+		discardPartial(text)
+		persistDraft(text)
 	}
 
 	function setPartial(text: string): void {
@@ -370,7 +387,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		if (partialFrame !== undefined) return
 		partialFrame = requestAnimationFrame(() => {
 			partialFrame = undefined
-			if (pendingPartial !== undefined) renderText(pendingPartial, false)
+			if (pendingPartial !== undefined) renderText(pendingPartial)
 			pendingPartial = undefined
 		})
 	}
@@ -390,9 +407,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 	}
 
 	function resetDraft(): void {
-		if (partialFrame !== undefined) cancelAnimationFrame(partialFrame)
-		partialFrame = undefined
-		pendingPartial = undefined
+		clearPartial()
 		input.value = ''
 		setSubmissionStatus(null, '')
 		resizeInput()
@@ -427,9 +442,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		const outgoingFailed = storageFailureShown
 		currentTargetId = nextTargetId
 		storageFailureShown = false
-		if (partialFrame !== undefined) cancelAnimationFrame(partialFrame)
-		partialFrame = undefined
-		pendingPartial = undefined
+		clearPartial()
 		const stored = readComposerStore(nextTargetId)
 		if (stored.kind === 'unavailable') {
 			input.value = ''
@@ -516,6 +529,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		close: closeComposer,
 		show,
 		setPartial,
+		discardPartial,
 		showMessage,
 		setSubmissionStatus,
 		setSubmissionControls,

@@ -1,6 +1,6 @@
 import type { ActionRegistry } from '../actions/registry'
 import type { HookRegistry } from '../hooks/registry'
-import type { ControlButton, FloatingButtonGroup, HerdwebConfig, XTerminal } from '../types'
+import type { ClientConfig, ControlButton, FloatingButtonGroup, XTerminal } from '../types'
 import { el } from '../util/dom'
 import { haptic } from '../util/haptic'
 import { conditionalFocus, isKeyboardOpen } from '../util/keyboard'
@@ -11,7 +11,7 @@ import { decorateKeyboardToggleButton } from './keyboard-controller'
 function createGroupButton(
 	term: XTerminal,
 	def: ControlButton,
-	config: HerdwebConfig,
+	config: ClientConfig,
 	hooks: HookRegistry,
 	actions: ActionRegistry,
 	openDrawer: (() => void) | undefined,
@@ -97,7 +97,7 @@ function createGroupButton(
 export function createFloatingButtons(
 	term: XTerminal,
 	groups: readonly FloatingButtonGroup[],
-	config: HerdwebConfig,
+	config: ClientConfig,
 	hooks: HookRegistry,
 	actions: ActionRegistry,
 	openDrawer?: () => void,
