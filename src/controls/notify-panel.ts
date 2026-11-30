@@ -159,7 +159,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		{ class: 'wt-notify-away-hint' },
 		'On: ignore presence signals and send notifications immediately.',
 	)
-	const permStatus = el('p', { class: 'wt-notify-perm-status' })
+	const permStatus = el('p', { class: 'wt-notify-perm-status', role: 'status' })
 	const permCheckBtn = el(
 		'button',
 		{ type: 'button', class: 'wt-notify-perm-check' },
@@ -318,10 +318,15 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 			setStatus('Service worker unavailable or timed out')
 			return
 		}
-		const sub = await registration.pushManager.getSubscription()
-		if (version !== toggleVersion) return
-		toggle.checked = sub !== null
-		setStatus(sub ? 'Subscribed' : 'Not subscribed')
+		try {
+			const sub = await registration.pushManager.getSubscription()
+			if (version !== toggleVersion) return
+			toggle.checked = sub !== null
+			setStatus(sub ? 'Subscribed' : 'Not subscribed')
+		} catch (error) {
+			if (version !== toggleVersion) return
+			setStatus(`读取推送订阅失败：${error instanceof Error ? error.message : String(error)}`)
+		}
 		toggle.disabled = false
 	}
 
@@ -339,6 +344,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 	async function subscribe(): Promise<void> {
 		const registration = await getRegistration()
 		if (!registration) {
+			toggle.checked = false
 			setStatus('Service worker unavailable')
 			return
 		}
@@ -374,23 +380,23 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 			toggle.checked = false
 			return
 		}
-		let response: Response
 		try {
-			response = await fetchFn(joinBasePath(deps.basePath, '/api/push/subscribe'), {
+			const response = await fetchFn(joinBasePath(deps.basePath, '/api/push/subscribe'), {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(serializePushSubscription(subscription)),
 			})
+			if (!response.ok) throw new Error(`HTTP ${response.status}`)
 		} catch {
-			setStatus('Subscribe failed on server')
-			await subscription.unsubscribe().catch(() => {})
-			toggle.checked = false
-			return
-		}
-		if (!response.ok) {
-			setStatus('Subscribe failed on server')
-			await subscription.unsubscribe().catch(() => {})
-			toggle.checked = false
+			try {
+				if (!(await subscription.unsubscribe())) throw new Error('浏览器未确认清理')
+				toggle.checked = false
+				setStatus('Subscribe failed on server')
+			} catch (error) {
+				setStatus(
+					`Subscribe failed on server；浏览器清理失败：${error instanceof Error ? error.message : String(error)}`,
+				)
+			}
 			return
 		}
 		setStatus('Subscribed')
@@ -404,7 +410,10 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 			const registration = await getRegistration()
 			if (!registration) throw new Error('Service Worker 不可用')
 			const sub = await registration.pushManager.getSubscription()
-			if (!sub) throw new Error('浏览器没有可退订的订阅')
+			if (!sub) {
+				toggle.checked = false
+				throw new Error('浏览器没有可退订的订阅')
+			}
 			let released = false
 			try {
 				released = await sub.unsubscribe()
@@ -434,7 +443,6 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 			)
 			return
 		}
-		refreshPermStatus()
 		setStatus('Not subscribed')
 	}
 
@@ -469,7 +477,13 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		toggleBusy = true
 		++toggleVersion
 		toggle.disabled = true
-		void (toggle.checked ? subscribe() : unsubscribe()).finally(() => {
+		const operation = toggle.checked
+			? subscribe().catch((error: unknown) => {
+					toggle.checked = false
+					setStatus(`订阅失败：${error instanceof Error ? error.message : String(error)}`)
+				})
+			: unsubscribe()
+		void operation.finally(() => {
 			toggleBusy = false
 			toggle.disabled = false
 		})
@@ -510,29 +524,36 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 				refreshPermStatus()
 				return
 			}
-			const permission = await Notification.requestPermission()
-			refreshPermStatus()
-			await refreshToggle()
-			if (toggleBusy) return
-			if (permission === 'denied') {
-				setStatus('浏览器已拒绝通知：地址栏锁图标 → 站点设置 → 通知 → 允许，改完回来再点本按钮')
-			} else if (permission === 'granted') {
-				setStatus('权限已允许，可打开推送开关')
-			} else {
-				setStatus('未决定——再次点击可重新弹出授权')
+			const version = toggleVersion
+			let permission: NotificationPermission
+			try {
+				permission = await Notification.requestPermission()
+			} catch (error) {
+				permStatus.textContent = `通知权限检查失败：${error instanceof Error ? error.message : String(error)}`
+				return
 			}
+			if (permission === 'denied') {
+				permStatus.textContent =
+					'浏览器已拒绝通知：地址栏锁图标 → 站点设置 → 通知 → 允许，改完回来再点本按钮'
+			} else if (permission === 'granted') {
+				permStatus.textContent = '权限已允许，可打开推送开关'
+			} else {
+				permStatus.textContent = '未决定——再次点击可重新弹出授权'
+			}
+			if (version === toggleVersion) await refreshToggle()
 		})()
 	})
 
 	onTap(swCheckBtn, () => {
 		void (async () => {
+			const version = toggleVersion
 			try {
 				swStatus.textContent = 'Service Worker：注册中'
 				await navigator.serviceWorker.register(joinBasePath(deps.basePath, '/sw.js'), {
 					scope: deps.basePath,
 				})
 				const registration = await refreshSwStatus()
-				if (toggleBusy) return
+				if (toggleBusy || version !== toggleVersion) return
 				if (!registration) {
 					toggle.checked = false
 					toggle.disabled = true

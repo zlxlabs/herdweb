@@ -188,7 +188,7 @@ test.each([
 	expect(record.unsubscribe).toHaveBeenCalledTimes(2)
 })
 
-test('reopen cannot supersede a pending DELETE after the browser subscription is gone', async () => {
+test.each([false, true])('DELETE ignores stale reads (reject: %s)', async (rejects) => {
 	const record = { endpoint: ENDPOINT, unsubscribe: vi.fn().mockResolvedValue(false) }
 	const replacement = { endpoint: `${ENDPOINT}/new`, getKey: () => new Uint8Array([1]).buffer }
 	const subscribe = vi.fn().mockResolvedValue(replacement)
@@ -196,9 +196,15 @@ test('reopen cannot supersede a pending DELETE after the browser subscription is
 	const pending = new Promise<void>((resolve) => {
 		releaseDelete = resolve
 	})
+	const stale = deferred<void>()
 	const getSubscription = vi
 		.fn(async (): Promise<unknown> => (subscribe.mock.calls.length ? replacement : null))
-		.mockReturnValueOnce(pending.then(() => record))
+		.mockReturnValueOnce(
+			stale.promise.then(() => {
+				if (rejects) throw new Error('stale subscription read')
+				return record
+			}),
+		)
 		.mockResolvedValueOnce(record)
 		.mockResolvedValueOnce(record)
 	const { app, stateDir, panel, deleteStatuses } = mount(getSubscription, subscribe)
@@ -214,7 +220,7 @@ test('reopen cannot supersede a pending DELETE after the browser subscription is
 		if (request.method === 'POST') postStatus = response.status
 		return response
 	})
-	panel.open() // The first refresh holds a stale subscription snapshot until DELETE completes.
+	panel.open() // The first refresh holds a stale subscription snapshot until explicitly released.
 	await setImmediate()
 	panel.close()
 	panel.open()
@@ -228,6 +234,10 @@ test('reopen cannot supersede a pending DELETE after the browser subscription is
 	expect(toggle.disabled).toBe(true)
 	toggle.click()
 	expect(subscribe).not.toHaveBeenCalled()
+	stale.resolve()
+	await setImmediate()
+	expect(toggle).toMatchObject({ checked: false, disabled: true })
+	expect(status.textContent).toBe('Subscribed')
 	releaseDelete()
 	await vi.waitFor(() => expect(toggle.disabled).toBe(false))
 	expect(deleteStatuses).toEqual([204])
@@ -244,4 +254,206 @@ test('reopen cannot supersede a pending DELETE after the browser subscription is
 	expect(toggle.checked).toBe(true)
 	expect(postStatus).toBe(201)
 	expect(readSubscriptions(stateDir)).toMatchObject([{ endpoint: replacement.endpoint }])
+})
+
+function deferred<T>() {
+	let resolve!: (value: T) => void
+	const promise = new Promise<T>((fulfill) => {
+		resolve = fulfill
+	})
+	return { promise, resolve }
+}
+
+test('a current subscription read failure is visible and never leaves the switch disabled', async () => {
+	const record = { endpoint: ENDPOINT, unsubscribe: vi.fn() }
+	const read = vi.fn().mockResolvedValue(record)
+	const { panel, deleteRequests } = mount(read)
+	const { toggle, status } = parts(panel)
+	panel.open()
+	await setImmediate()
+	expect(toggle).toMatchObject({ checked: true, disabled: false })
+	expect(status.textContent).toBe('Subscribed')
+	read.mockRejectedValue(new DOMException('stored subscription error', 'AbortError'))
+	for (let i = 0; i < 2; i++) {
+		panel.close()
+		panel.open()
+		await setImmediate()
+		expect(status.textContent).toBe('读取推送订阅失败：stored subscription error')
+		expect(toggle).toMatchObject({ checked: true, disabled: false })
+	}
+	toggle.click()
+	await setImmediate()
+	expect(status.textContent).toBe('退订失败：stored subscription error')
+	expect(toggle).toMatchObject({ checked: true, disabled: false })
+	expect(deleteRequests).toHaveLength(0)
+	read.mockResolvedValue(null)
+	panel.close()
+	panel.open()
+	await setImmediate()
+	expect(status.textContent).toBe('Not subscribed')
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
+})
+
+test.each([
+	['denied', '地址栏锁图标 → 站点设置'],
+	['default', '再次点击可重新弹出授权'],
+	['granted', '权限已允许，可打开推送开关'],
+	['reject', '通知权限检查失败：permission error'],
+] as const)('permission %s stays visible during DELETE', async (outcome, hint) => {
+	const permission = deferred<void>()
+	const requestPermission = vi.fn(async () => {
+		await permission.promise
+		if (outcome === 'reject') throw new Error('permission error')
+		notification.permission = outcome
+		return outcome
+	})
+	const notification = { permission: 'default' as NotificationPermission, requestPermission }
+	Object.defineProperty(globalThis, 'Notification', { value: notification, configurable: true })
+	const unsubscribe = vi.fn().mockResolvedValue(true)
+	const read = vi.fn(async () =>
+		unsubscribe.mock.calls.length ? null : { endpoint: ENDPOINT, unsubscribe },
+	)
+	const { app, stateDir, panel } = mount(read)
+	const delivered = deferred<void>()
+	const route = app.fetch
+	vi.spyOn(app, 'fetch').mockImplementation(async (request) => {
+		const response = await route(request)
+		if (request.method === 'DELETE') await delivered.promise
+		return response
+	})
+	panel.open()
+	await setImmediate()
+	const { toggle, status } = parts(panel)
+	const { element } = panel
+	const button = element.querySelector('.wt-notify-perm-check')
+	const result = element.querySelector('.wt-notify-perm-status')
+	if (!button || !result) throw new Error('missing permission controls')
+	button.dispatchEvent(new Event('touchend', { bubbles: true }))
+	expect(requestPermission).toHaveBeenCalledOnce()
+	toggle.click()
+	await vi.waitFor(() => expect(readSubscriptions(stateDir)).toEqual([]))
+	permission.resolve()
+	await setImmediate()
+	expect(result.textContent).toContain(hint)
+	expect(toggle).toMatchObject({ checked: false, disabled: true })
+	expect(status.textContent).toBe('Subscribed')
+	delivered.resolve()
+	await vi.waitFor(() => expect(status.textContent).toBe('Not subscribed'))
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
+	expect(result.textContent).toContain(hint)
+	expect(read).toHaveBeenCalledTimes(2)
+})
+
+test.each([
+	['permission reject', '订阅失败：permission error'],
+	['permission denied', 'Notification permission denied'],
+	['permission default', 'Notification permission denied'],
+	['VAPID fetch reject', '订阅失败：VAPID network error'],
+	['VAPID HTTP failure', 'Failed to fetch VAPID key'],
+	['VAPID JSON reject', '订阅失败：invalid JSON'],
+	['VAPID null key', 'Invalid VAPID key response'],
+	['registration reject', 'Service worker unavailable'],
+] as const)('subscribe leaves the switch off and enabled for %s', async (scenario, expected) => {
+	Object.defineProperty(globalThis, 'Notification', {
+		value: {
+			permission: 'default',
+			requestPermission: async () => {
+				if (scenario === 'permission reject') throw new Error('permission error')
+				if (scenario === 'permission denied') return 'denied'
+				if (scenario === 'permission default') return 'default'
+				return 'granted'
+			},
+		},
+		configurable: true,
+	})
+	const subscribe = vi.fn()
+	const { app, panel } = mount(async () => null, subscribe)
+	const route = app.fetch
+	vi.spyOn(app, 'fetch').mockImplementation((request) => {
+		if (!request.url.endsWith('/api/push/vapid-key')) return route(request)
+		if (scenario === 'VAPID fetch reject') return Promise.reject(new Error('VAPID network error'))
+		if (scenario === 'VAPID HTTP failure') return new Response(null, { status: 429 })
+		if (scenario === 'VAPID JSON reject') {
+			const response = new Response()
+			vi.spyOn(response, 'json').mockRejectedValue(new Error('invalid JSON'))
+			return response
+		}
+		return Response.json({ publicKey: null })
+	})
+	panel.open()
+	await setImmediate()
+	if (scenario === 'registration reject') {
+		vi.spyOn(navigator.serviceWorker, 'getRegistration').mockRejectedValue(
+			new Error('SW lookup failed'),
+		)
+	}
+	const { toggle, status } = parts(panel)
+	toggle.click()
+	await setImmediate()
+	expect(toggle).toMatchObject({ checked: false, disabled: false })
+	expect(status.textContent).toBe(expected)
+	expect(subscribe).not.toHaveBeenCalled()
+})
+
+test.each([
+	[true, false, 'Subscribe failed on server'],
+	[false, true, 'Subscribe failed on server；浏览器清理失败：浏览器未确认清理'],
+	['reject', true, 'Subscribe failed on server；浏览器清理失败：cleanup reject'],
+] as const)('POST failure and browser rollback %s', async (rollback, checked, expected) => {
+	Object.defineProperty(globalThis, 'Notification', {
+		value: { permission: 'granted', requestPermission: async () => 'granted' },
+		configurable: true,
+	})
+	const unsubscribe = vi.fn(async () => {
+		if (rollback === 'reject') throw new Error('cleanup reject')
+		return rollback
+	})
+	const subscribe = vi.fn().mockResolvedValue({
+		endpoint: `${ENDPOINT}/new`,
+		getKey: () => new Uint8Array([1]).buffer,
+		unsubscribe,
+	})
+	const { app, panel, stateDir } = mount(async () => null, subscribe)
+	const route = app.fetch
+	vi.spyOn(app, 'fetch').mockImplementation((request) =>
+		request.method === 'POST' ? new Response(null, { status: 429 }) : route(request),
+	)
+	panel.open()
+	await setImmediate()
+	const { toggle, status } = parts(panel)
+	toggle.click()
+	await vi.waitFor(() => expect(status.textContent).toBe(expected))
+	expect(toggle).toMatchObject({ checked, disabled: false })
+	expect(unsubscribe).toHaveBeenCalledOnce()
+	expect(readSubscriptions(stateDir)).toEqual([STORED])
+})
+
+test.each([false, true])('stale SW failure cannot take over (null: %s)', async (missing) => {
+	const read = vi.fn().mockResolvedValue({ endpoint: ENDPOINT, unsubscribe: async () => true })
+	const { panel, deleteRequests } = mount(read)
+	const registered = deferred<ServiceWorkerRegistration>()
+	const register = vi.fn(() => registered.promise)
+	navigator.serviceWorker.register = register
+	panel.open()
+	await setImmediate()
+	const { toggle, status } = parts(panel)
+	const button = panel.element.querySelector('.wt-notify-sw-check')
+	if (!button) throw new Error('missing SW button')
+	button.dispatchEvent(new Event('touchend', { bubbles: true }))
+	expect(register).toHaveBeenCalledOnce()
+	const getRegistration = vi.spyOn(navigator.serviceWorker, 'getRegistration')
+	const lookupError = new Error('SW lookup failed')
+	if (missing) read.mockResolvedValue(null)
+	else getRegistration.mockRejectedValue(lookupError)
+	toggle.click()
+	await setImmediate()
+	const expected = missing ? '退订失败：浏览器没有可退订的订阅' : '退订失败：Service Worker 不可用'
+	expect(status.textContent).toBe(expected)
+	expect(toggle).toMatchObject({ checked: !missing, disabled: false })
+	expect(deleteRequests).toHaveLength(0)
+	getRegistration.mockRejectedValue(lookupError)
+	registered.resolve({} as ServiceWorkerRegistration)
+	await setImmediate()
+	expect(status.textContent).toBe(expected)
+	expect(toggle).toMatchObject({ checked: !missing, disabled: false })
 })
