@@ -1,5 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { NotifyEvent } from '../src/notify/events'
+import { createNotifyService } from '../src/notify/service'
 import { createSilenceDetector } from '../src/notify/silence'
 
 const BASE_CONFIG = {
@@ -89,10 +93,36 @@ describe('createSilenceDetector', () => {
 		expect(h.dispatched[0]?.title).toBe('herdweb · dev 可能完工/卡住')
 		expect(h.dispatched[0]?.body).toBe('已 180 秒无输出')
 		expect(h.dispatched[0]?.session).toBe('dev')
-		expect(decisionLines()).toEqual([
-			'herdweb: notify decision accepted kind=silence id=silence:dev:3 reason=armed-quiet bytes=0',
-		])
+		expect(decisionLines()).toEqual([])
 		h.dispose()
+	})
+
+	test('service logs exactly one accepted decision for a persisted silence event', () => {
+		const stateDir = mkdtempSync(join(tmpdir(), 'herdweb-silence-accepted-'))
+		const service = createNotifyService({ stateDir, historyLimit: 10 })
+		const event = {
+			v: 1,
+			id: 'silence:dev:3',
+			kind: 'silence',
+			session: 'dev',
+			title: 'herdweb · dev 可能完工/卡住',
+			body: '已 180 秒无输出',
+			ts: 210_000,
+		} as const
+		try {
+			service.emit(event)
+			expect(readFileSync(join(stateDir, 'events.jsonl'), 'utf8')).toBe(
+				`${JSON.stringify(event)}\n`,
+			)
+			expect(
+				decisionLines().filter((line) => line.startsWith(`${DECISION_PREFIX} accepted `)),
+			).toEqual([
+				'herdweb: notify decision accepted kind=silence id=silence:dev:3 reason=armed-quiet',
+			])
+		} finally {
+			service.dispose()
+			rmSync(stateDir, { recursive: true, force: true })
+		}
 	})
 
 	test('after trigger — no re-trigger within cooldown without new busy', () => {
@@ -106,9 +136,7 @@ describe('createSilenceDetector', () => {
 		busy = false
 		h.advance(180_000)
 		expect(h.dispatched).toHaveLength(1)
-		expect(decisionLines()).toEqual([
-			'herdweb: notify decision accepted kind=silence id=silence:dev:3 reason=armed-quiet bytes=0',
-		])
+		expect(decisionLines()).toEqual([])
 		h.advance(600_000)
 		expect(h.dispatched).toHaveLength(1)
 		expect(decisionLines().filter((line) => line.includes('skipped'))).toEqual([])
@@ -136,7 +164,7 @@ describe('createSilenceDetector', () => {
 		h.advance(180_000)
 		expect(h.dispatched).toHaveLength(2)
 		expect(decisionLines().filter((line) => line.includes('reason=cooldown'))).toEqual([])
-		expect(decisionLines().filter((line) => line.includes('accepted'))).toHaveLength(2)
+		expect(decisionLines()).toEqual([])
 		h.dispose()
 	})
 
