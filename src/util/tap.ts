@@ -38,6 +38,8 @@ export function onTap(element: HTMLElement, handler: (e: Event) => void): void {
 	})
 
 	element.addEventListener('click', (event) => {
+		// A control wired before mounting can receive a click without traversing the document.
+		consumeTouchClick(event)
 		if (!suppressedClicks.has(event)) handler(event)
 	})
 }

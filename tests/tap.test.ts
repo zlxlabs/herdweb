@@ -48,7 +48,6 @@ describe('onTap', () => {
 		const element = document.createElement('button')
 		const handler = vi.fn()
 		onTap(element, handler)
-		document.body.append(element)
 		element.dispatchEvent(new TouchEvent('touchend'))
 		element.click()
 		expect(handler).toHaveBeenCalledOnce()
