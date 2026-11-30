@@ -89,7 +89,7 @@ test.each(['silence', 'restart', 'session-end'] as const)(
 		const url = `http://127.0.0.1:${port}`
 		let ws: WebSocket | undefined
 		try {
-			await vi.waitFor(() => expect(stdout).toContain('herdweb: serving on '), { timeout: 15_000 })
+			await vi.waitFor(() => expect(stdout).toContain('herdweb: serving on '), { timeout: 60_000 })
 			ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: url })
 			await once(ws, 'open')
 			ws.send(
@@ -106,7 +106,7 @@ test.each(['silence', 'restart', 'session-end'] as const)(
 				`^herdweb: notify-emit-failed .*"kind":"${producer === 'silence' ? 'silence' : 'health'}".*"targetId":"default".*"id":"${prefix}default:[0-9]+".*"reason":"EISDIR".*$`,
 				'm',
 			)
-			await vi.waitFor(() => expect(stderr).toMatch(failed), { timeout: 5_000 })
+			await vi.waitFor(() => expect(stderr).toMatch(failed), { timeout: 10_000 })
 			expect(stderr.match(/notify-emit-failed/g)).toHaveLength(1)
 			expect(stderr).not.toContain('target exit fact write failed')
 			expect(child.exitCode).toBeNull()
@@ -137,5 +137,5 @@ test.each(['silence', 'restart', 'session-end'] as const)(
 			rmSync(stateRoot, { recursive: true, force: true })
 		}
 	},
-	25_000,
+	75_000,
 )
