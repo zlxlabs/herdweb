@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test'
 
-export default defineConfig({
+const config = defineConfig({
 	testDir: './tests/playwright',
 	// The visual walkthrough spec runs only via playwright.visual.config.ts
 	// (herdweb-visual.yml evidence pipeline); keep it out of this suite.
@@ -30,3 +30,12 @@ export default defineConfig({
 		},
 	],
 })
+
+const projectName = process.env.HERDWEB_PW_PROJECTS
+if (projectName !== undefined) {
+	const project = config.projects?.find(({ name }) => name === projectName)
+	if (!project) throw new Error(`Unknown HERDWEB_PW_PROJECTS: ${JSON.stringify(projectName)}`)
+	config.projects = [project]
+}
+
+export default config
