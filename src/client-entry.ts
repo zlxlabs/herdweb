@@ -84,7 +84,7 @@ const RECONNECT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
 const PRE_SYNC_FAILURES_BEFORE_AUTH_HINT = 3
 const MAX_PRE_SNAPSHOT_OUTPUT_BYTES = 1024 * 1024
 const MAX_RENDER_BACKLOG_BYTES = 1024 * 1024
-const BUFFERED_AMOUNT_SETTLE_MS = 100
+const BUFFERED_AMOUNT_SAMPLE_MS = 100
 // Heartbeats refresh this proof every 10s; 25s leaves margin while remaining ahead of the 15s deadline.
 const FRESHNESS_WINDOW_MS = 25_000
 // Android PWA brief backgrounding: keep the socket during this window, then suspend.
@@ -311,6 +311,8 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 	let heartbeatDeadlineTimer: number | undefined
 	let heartbeatNextTimer: number | undefined
 	let bufferedAmountCheckTimer: number | undefined
+	let bufferedAmountSample = 0
+	let bufferedAmountStalled = false
 	let hiddenSuspendTimer: number | undefined
 	let heartbeatPingId: string | null = null
 	let resumeProbeInFlight = false
@@ -366,16 +368,10 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 	function emitOnOpenSocket(message: TerminalMessage): void {
 		const activeSocket = socket
 		if (!activeSocket || attachmentId === null) return
-		const wasBuffered = message.type === 'input' && activeSocket.bufferedAmount > 0
+		const beforeSend = message.type === 'input' ? activeSocket.bufferedAmount : 0
 		const framed: ClientMessage = { ...message, attachmentId }
 		activeSocket.send(serialiseClientMessage(framed))
-		if (message.type !== 'input') return
-		if (wasBuffered || activeSocket.bufferedAmount > 0) {
-			scheduleBufferedAmountCheck(currentEpoch, activeSocket)
-			return
-		}
-		clearTimer(bufferedAmountCheckTimer)
-		bufferedAmountCheckTimer = undefined
+		if (message.type === 'input') observeBufferedSend(currentEpoch, activeSocket, beforeSend)
 	}
 
 	function send(message: TerminalMessage): void {
@@ -417,13 +413,11 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 			return false
 		}
 
-		const activeSocket = socket
-		const wasBuffered = activeSocket.bufferedAmount > 0
 		if (attachmentId === null) return false
+		const activeSocket = socket
+		const beforeSend = activeSocket.bufferedAmount
 		activeSocket.send(serialiseClientMessage({ type: 'input-action', attachmentId, id, data }))
-		if (wasBuffered || activeSocket.bufferedAmount > 0) {
-			scheduleBufferedAmountCheck(currentEpoch, activeSocket)
-		}
+		observeBufferedSend(currentEpoch, activeSocket, beforeSend)
 		return true
 	}
 
@@ -637,14 +631,38 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 		) {
 			return
 		}
-		if (activeSocket.bufferedAmount > 0) failConnection(myEpoch, 'socket-error')
+		const amount = activeSocket.bufferedAmount
+		if (amount === 0) return
+		const stalled = amount >= bufferedAmountSample
+		// A single interval without drain can be ordinary browser/network scheduling delay.
+		if (stalled && bufferedAmountStalled) {
+			failConnection(myEpoch, 'socket-error')
+			return
+		}
+		bufferedAmountSample = amount
+		bufferedAmountStalled = stalled
+		scheduleBufferedAmountCheck(myEpoch, activeSocket)
 	}
 
 	function scheduleBufferedAmountCheck(myEpoch: number, activeSocket: WebSocket): void {
-		clearTimer(bufferedAmountCheckTimer)
 		bufferedAmountCheckTimer = window.setTimeout(() => {
 			checkBufferedAmount(myEpoch, activeSocket)
-		}, BUFFERED_AMOUNT_SETTLE_MS)
+		}, BUFFERED_AMOUNT_SAMPLE_MS)
+	}
+
+	function observeBufferedSend(myEpoch: number, activeSocket: WebSocket, beforeSend: number): void {
+		const amount = activeSocket.bufferedAmount
+		if (amount === 0) {
+			clearTimer(bufferedAmountCheckTimer)
+			bufferedAmountCheckTimer = undefined
+			return
+		}
+		// Compare before adding new bytes so a later input cannot hide drainage or postpone sampling.
+		if (bufferedAmountCheckTimer === undefined || beforeSend < bufferedAmountSample) {
+			bufferedAmountStalled = false
+		}
+		bufferedAmountSample = amount
+		if (bufferedAmountCheckTimer === undefined) scheduleBufferedAmountCheck(myEpoch, activeSocket)
 	}
 
 	function clearPendingOutput(): void {
