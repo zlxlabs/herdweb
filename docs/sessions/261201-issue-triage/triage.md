@@ -116,7 +116,19 @@
 | K7b cleanup | #246 | R8 | K2 合并 SHA（`overlay-entry.ts` 引用 `ClientConfigProjection`） | `src/drawer/commands.ts`、`src/overlay-entry.ts`、`knip.json`、`vitest.config.ts`、`spikes/wheel-latency/probe.mjs`、相关测试 | 删除后 `pnpm run ci-check` 绿；PTY 子进程环境测试在标记存在/缺失两向断言 |
 
 
-波次（01:50 修订）：**第一波 K0、K1、K2、K5**（K0 为新增阻断项，见下节，挤掉 K8）；空位依次补 **K8 → K4 → K3 → K6 → K7a**；K7b 在 K2 合并后补。PR #224：终审已通过（dlg-20261130-172626-fcc622，「#224 可合并」），K0 合并后更新分支、门禁全绿即合并。
+波次（01:50 修订）：**第一波 K0、K1、K2、K5**（K0 为新增阻断项，见下节，挤掉 K8）；空位依次补 **K4 → K3 → K6 → K7a**（K8 撤销，见下）；K7b 在 K2 合并后补。PR #224：终审已通过（dlg-20261130-172626-fcc622，「#224 可合并」），K0 合并后更新分支、门禁全绿即合并。
+
+### K0/K5 互锁（03:20 裁决）
+
+K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需要 K0 去 apt 才能绿——各自单独都过不了合并闸。处置：K5 终审通过后，把 `card/hw-261201-k0-gate` 合并进 `card/hw-261201-k5-gestures`（纯分支合并，不改代码），K5 的 PR 同时带两处修复，一次全绿后合入；K0 的提交随之进主干，PR #250 关闭并注明。其余 PR（K1/K2/K4…）在其后更新分支重跑。
+
+### 重跑口径（02:30 裁决）
+
+上一轮锁定「不靠重跑让 CI 变绿」针对的是用重跑代替修 flaky。现在每个 PR 都要一次全绿才过合并闸，而修 flaky 的 K5 也要过同一道闸，形成死锁。口径：失败签名已登记在 #225、且与本 PR 改动文件无关时，允许对该 job 重跑 1 次，并在打回明细登记；第二次再红或签名与改动相关，则按真实失败处理。根治仍是 K5（+ K5 后再现则按签名开新卡）。
+
+### K8 撤销（02:05）
+
+核查 `tests/playwright/dpad.spec.ts`：PR #227 已把长按改为「按住直到观察到回显再松开」（`holdKey`，:83），300/100ms 精确时序已由 `tests/dpad.test.ts:370-445` 的 vitest 假时钟用例锁住——K8 的目标已在主干。#227 之后唯一再现的 flaky 是 `touch.spec.ts` drawer（归 K5）。#225 改为：K5 合并后观察后续 CI，webkit 零 flaky 即带证据关单；再现则按新签名开卡。
 
 ### 门禁基础设施阻断（01:45 发现）
 
@@ -130,6 +142,12 @@
 
 | 卡号 | PR | 第几轮 | 打回来源 | 问题类型 | 一句话原因 | 返修方式 |
 |---|---|---|---|---|---|---|
+| K0 | #250 | 1 | draft CI 红 | 机械：测试（flaky，与本 PR 无关） | `[webkit-iphone] dpad.spec.ts:133` key has no bounding box（#225 签名） | 无返修；对该 job 重跑 1 次（裁决见「重跑口径」） |
+| K0 | #250 | 2 | draft CI 红（重跑） | 机械：测试（flaky，与本 PR 无关） | `[webkit-iphone] agent-keys.spec.ts:115` drawer Ctrl+] tap（#228 签名） | 不再重跑；等 K5（tap 去墙钟）合并后更新分支 |
+| K2 | #251 | 1 | draft CI 红 | 机械：测试（flaky，与本 PR 无关） | `[webkit-iphone] agent-keys.spec.ts:99` drawer taps（#228 签名） | 不重跑；终审照常派，K5 合并后更新分支 |
+| R249（K1 终审） | #249 | 1 | 其他 | 环境：执行器 | codex 收尾时被 OpenAI 内容安全过滤（cybersecurity）中断，报告为空 | delegate resume 1 轮 |
+| K4 | #253 | 1 | draft CI 红 | 机械：测试（flaky，与本 PR 无关） | `[webkit-iphone] agent-keys.spec.ts:99` drawer taps（#228 签名） | 不重跑；终审照常派 |
+| K0 | #250 | 终审 | Codex 终审 | 无代码 finding | 代码无 P1–P3；阻断仅为必需 check 红（flaky） | 与 K5 合流（见「K0/K5 互锁」） |
 
 ## 7. 待用户批准
 
@@ -141,3 +159,9 @@
 - 01:30 双顾问回复；建子单 #239–#246；PR #224 派 codex 终审。
 - 01:45 PR #247 门禁红 → 查明 runner 禁 apt（gate-hub#2751、herdweb#248）；PR #224 合并被合并闸拒；派 K0（dlg 见派发输出）。
 - 01:50 派 K1（dlg-20261130-173700-88eca3）、K2、K5；在途 4/4。#217 补新线索（终审本地撞到启动探测超时）。
+- 02:20 K1 交付 PR #249（head 50bb254，`check` success，gate/quality 为已知 apt 问题）→ 派 codex 终审 R249；补派 K4。K2 范围申请（7 个客户端模块类型收窄）已批。
+- 02:30 K0 交付 PR #250：`gate / quality` success（runner 上 chromium 跑通，apt 阻断解除的证据）；`check` 因 dpad webkit flaky 红，按重跑口径重跑 1 次；派 codex 终审 R250；补派 K3。
+- 02:45 K0 check 重跑仍红（agent-keys webkit flaky）→ 停止重跑；K5 成为全仓合并关键路径。
+- 03:00 K5 交付 PR #252（check 绿，含 webkit）→ 派终审 R252；K2 交付 PR #251（check 仅 #228 签名 flaky）→ 派终审 R251；R249 被内容过滤中断 → resume；补派 K6、K7a。在途实现：K3 K4 K6 K7a。
+- K5 决策记录：执行器据上游实机报告（connorads/remobi#19，iOS Safari 对动态按钮不合成 click）未采纳 click 单源，改走卡面第二方案（事件序列闩锁，无定时器）。
+- 03:20 K4 交付 PR #253 → 派终审 R253；R250（K0）终审：代码无 finding，阻断仅 check flaky → 采用 K0/K5 合流方案。
