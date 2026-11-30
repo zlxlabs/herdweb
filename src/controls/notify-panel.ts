@@ -159,7 +159,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		{ class: 'wt-notify-away-hint' },
 		'On: ignore presence signals and send notifications immediately.',
 	)
-	const permStatus = el('p', { class: 'wt-notify-perm-status' })
+	const permStatus = el('p', { class: 'wt-notify-perm-status', role: 'status' })
 	const permCheckBtn = el(
 		'button',
 		{ type: 'button', class: 'wt-notify-perm-check' },
@@ -176,6 +176,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		{ type: 'button', class: 'wt-notify-test' },
 		'Send test notification',
 	)
+	const actionStatus = el('p', { class: 'wt-notify-action-status', role: 'status' })
 	const historyHeader = el('div', { class: 'wt-notify-history-header' })
 	const historyTitle = el('h3', { class: 'wt-notify-history-heading' }, '历史')
 	const refreshBtn = el('button', { type: 'button', class: 'wt-notify-history-refresh' }, '刷新')
@@ -196,6 +197,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		permCheckBtn,
 		swCheckBtn,
 		testBtn,
+		actionStatus,
 		historySection,
 	)
 
@@ -223,21 +225,27 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		return targetId === null ? '' : `?targetId=${encodeURIComponent(targetId)}`
 	}
 
+	let historyRequest = 0
+
 	async function fetchHistory(): Promise<void> {
+		const request = ++historyRequest
 		clearHistoryList()
 		historyList.append(el('p', { class: 'wt-notify-history-empty' }, '加载中…'))
 		try {
 			const response = await fetchFn(
 				joinBasePath(deps.basePath, `/api/events/history${notifyTargetQuery()}`),
 			)
-			clearHistoryList()
+			if (request !== historyRequest) return
 			if (!response.ok) {
+				clearHistoryList()
 				historyList.append(
 					el('p', { class: 'wt-notify-history-error' }, `加载失败 (${response.status})`),
 				)
 				return
 			}
 			const body: unknown = await response.json()
+			if (request !== historyRequest) return
+			clearHistoryList()
 			const events = isHistoryResponse(body) && Array.isArray(body.events) ? body.events : []
 			if (events.length === 0) {
 				historyList.append(el('p', { class: 'wt-notify-history-empty' }, '暂无事件'))
@@ -248,6 +256,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 				historyList.append(renderHistoryItem(event, now))
 			}
 		} catch {
+			if (request !== historyRequest) return
 			clearHistoryList()
 			historyList.append(el('p', { class: 'wt-notify-history-error' }, '加载失败'))
 		}
@@ -297,35 +306,50 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 		}
 	}
 
-	async function refreshToggle(): Promise<void> {
+	let toggleVersion = 0
+	let toggleState: 'idle' | 'operating' | 'sw-unavailable' = 'idle'
+
+	async function refreshToggle(confirmedRegistration?: ServiceWorkerRegistration): Promise<void> {
+		if (toggleState === 'operating') return
+		const version = ++toggleVersion
+		toggleState = 'idle'
 		toggle.disabled = true
-		const registration = await getRegistration()
+		const registration = confirmedRegistration ?? (await getRegistration())
+		if (version !== toggleVersion) return
 		if (!registration) {
+			toggleState = 'sw-unavailable'
 			toggle.checked = false
-			toggle.disabled = true
 			setStatus('Service worker unavailable or timed out')
 			return
 		}
+		try {
+			const sub = await registration.pushManager.getSubscription()
+			if (version !== toggleVersion) return
+			toggle.checked = sub !== null
+			setStatus(sub ? 'Subscribed' : 'Not subscribed')
+		} catch (error) {
+			if (version !== toggleVersion) return
+			setStatus(`读取推送订阅失败：${error instanceof Error ? error.message : String(error)}`)
+		}
 		toggle.disabled = false
-		const sub = await registration.pushManager.getSubscription()
-		toggle.checked = sub !== null
-		setStatus(sub ? 'Subscribed' : 'Not subscribed')
 	}
 
-	async function refreshSwStatus(): Promise<ServiceWorkerRegistration | null> {
+	async function refreshSwStatus(unavailable = '未注册'): Promise<void> {
 		if (!('serviceWorker' in navigator)) {
 			swStatus.textContent = 'Service Worker：此浏览器不支持'
-			return null
+			return
 		}
 		swStatus.textContent = 'Service Worker：注册中'
 		const registration = await getRegistration()
-		swStatus.textContent = `Service Worker：${registration ? '已激活' : '未注册'}`
-		return registration
+		swStatus.textContent = `Service Worker：${registration ? '已激活' : unavailable}`
+		// Activation can recover a blocked read, but cannot replace a toggle operation's result.
+		if (registration && toggleState === 'sw-unavailable') await refreshToggle(registration)
 	}
 
 	async function subscribe(): Promise<void> {
 		const registration = await getRegistration()
 		if (!registration) {
+			toggle.checked = false
 			setStatus('Service worker unavailable')
 			return
 		}
@@ -361,23 +385,27 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 			toggle.checked = false
 			return
 		}
-		let response: Response
+		let stored = false
 		try {
-			response = await fetchFn(joinBasePath(deps.basePath, '/api/push/subscribe'), {
+			const response = await fetchFn(joinBasePath(deps.basePath, '/api/push/subscribe'), {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(serializePushSubscription(subscription)),
 			})
+			stored = response.ok
 		} catch {
-			setStatus('Subscribe failed on server')
-			await subscription.unsubscribe().catch(() => {})
-			toggle.checked = false
-			return
+			// A failed request also needs browser rollback.
 		}
-		if (!response.ok) {
-			setStatus('Subscribe failed on server')
-			await subscription.unsubscribe().catch(() => {})
-			toggle.checked = false
+		if (!stored) {
+			try {
+				const released = await subscription.unsubscribe()
+				toggle.checked = !released && (await registration.pushManager.getSubscription()) !== null
+				setStatus('Subscribe failed on server')
+			} catch (error) {
+				setStatus(
+					`Subscribe failed on server；浏览器清理失败：${error instanceof Error ? error.message : String(error)}`,
+				)
+			}
 			return
 		}
 		setStatus('Subscribed')
@@ -385,26 +413,52 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 	}
 
 	async function unsubscribe(): Promise<void> {
-		const registration = await getRegistration()
-		if (!registration) return
-		const sub = await registration.pushManager.getSubscription()
-		if (!sub) {
-			setStatus('Not subscribed')
+		toggle.checked = true
+		let browserDone = false
+		try {
+			const registration = await getRegistration()
+			if (!registration) throw new Error('Service Worker 不可用')
+			const sub = await registration.pushManager.getSubscription()
+			if (!sub) {
+				toggle.checked = false
+				throw new Error('浏览器没有可退订的订阅')
+			}
+			let released = false
+			try {
+				released = await sub.unsubscribe()
+			} catch (error) {
+				const remaining = await registration.pushManager.getSubscription()
+				if (remaining) throw error
+				released = true
+			}
+			if (!released) {
+				const remaining = await registration.pushManager.getSubscription()
+				if (remaining) throw new Error('浏览器未确认退订')
+			}
+			browserDone = true
+			toggle.checked = false
+			const response = await fetchFn(joinBasePath(deps.basePath, '/api/push/subscription'), {
+				method: 'DELETE',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ endpoint: sub.endpoint }),
+			})
+			if (!response.ok) throw new Error(`服务端 HTTP ${response.status}`)
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error)
+			setStatus(
+				browserDone
+					? `浏览器已退订，服务端清理失败（${reason}）——推送确认订阅失效后会自动清除`
+					: `退订失败：${reason}`,
+			)
 			return
 		}
-		await fetchFn(joinBasePath(deps.basePath, '/api/push/subscription'), {
-			method: 'DELETE',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ endpoint: sub.endpoint }),
-		}).catch(() => {})
-		await sub.unsubscribe().catch(() => {})
-		refreshPermStatus()
 		setStatus('Not subscribed')
 	}
 
 	function open(): void {
 		updateIosHint()
 		refreshPermStatus()
+		actionStatus.textContent = ''
 		overlay.style.display = 'block'
 		void refreshSwStatus()
 		void refreshToggle()
@@ -429,13 +483,20 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 	// flips checkbox.checked on the synthesised click, so onTap always reads the
 	// pre-flip value and runs the wrong subscribe/unsubscribe branch.
 	toggle.addEventListener('change', () => {
-		void (async () => {
-			if (toggle.checked) {
-				await subscribe()
-			} else {
-				await unsubscribe()
-			}
-		})()
+		if (toggleState === 'operating') return
+		toggleState = 'operating'
+		++toggleVersion
+		toggle.disabled = true
+		const operation = toggle.checked
+			? subscribe().catch((error: unknown) => {
+					toggle.checked = false
+					setStatus(`订阅失败：${error instanceof Error ? error.message : String(error)}`)
+				})
+			: unsubscribe()
+		void operation.finally(() => {
+			toggleState = 'idle'
+			toggle.disabled = false
+		})
 	})
 
 	awayToggle.addEventListener('change', () => {
@@ -452,18 +513,18 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 			} catch {
 				awayToggle.checked = awayModeServer
 				awayToggle.disabled = false
-				setStatus('Away mode update failed')
+				actionStatus.textContent = 'Away mode update failed'
 				return
 			}
 			if (!response.ok) {
 				awayToggle.checked = awayModeServer
 				awayToggle.disabled = false
-				setStatus(`Away mode update failed (${response.status})`)
+				actionStatus.textContent = `Away mode update failed (${response.status})`
 				return
 			}
 			awayModeServer = next
 			awayToggle.disabled = false
-			setStatus(next ? 'Away mode on' : 'Away mode off')
+			actionStatus.textContent = next ? 'Away mode on' : 'Away mode off'
 		})()
 	})
 
@@ -473,15 +534,20 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 				refreshPermStatus()
 				return
 			}
-			const permission = await Notification.requestPermission()
-			refreshPermStatus()
-			await refreshToggle()
+			let permission: NotificationPermission
+			try {
+				permission = await Notification.requestPermission()
+			} catch (error) {
+				permStatus.textContent = `通知权限检查失败：${error instanceof Error ? error.message : String(error)}`
+				return
+			}
 			if (permission === 'denied') {
-				setStatus('浏览器已拒绝通知：地址栏锁图标 → 站点设置 → 通知 → 允许，改完回来再点本按钮')
+				permStatus.textContent =
+					'浏览器已拒绝通知：地址栏锁图标 → 站点设置 → 通知 → 允许，改完回来再点本按钮'
 			} else if (permission === 'granted') {
-				setStatus('权限已允许，可打开推送开关')
+				permStatus.textContent = '权限已允许，可打开推送开关'
 			} else {
-				setStatus('未决定——再次点击可重新弹出授权')
+				permStatus.textContent = '未决定——再次点击可重新弹出授权'
 			}
 		})()
 	})
@@ -493,15 +559,7 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 				await navigator.serviceWorker.register(joinBasePath(deps.basePath, '/sw.js'), {
 					scope: deps.basePath,
 				})
-				const registration = await refreshSwStatus()
-				if (!registration) {
-					toggle.checked = false
-					toggle.disabled = true
-					setStatus('SW 注册失败或超时')
-					return
-				}
-				setStatus('SW 已注册')
-				await refreshToggle()
+				await refreshSwStatus('未注册（注册失败或超时）')
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error)
 				swStatus.textContent = `Service Worker：注册失败（${message}）`
@@ -518,11 +576,8 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 					method: 'POST',
 				},
 			)
-			if (response.status === 202) {
-				setStatus('Test event sent')
-			} else {
-				setStatus(`Test failed (${response.status})`)
-			}
+			actionStatus.textContent =
+				response.status === 202 ? 'Test event sent' : `Test failed (${response.status})`
 		})()
 	})
 

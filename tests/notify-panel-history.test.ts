@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createNotifyPanel } from '../src/controls/notify-panel'
@@ -157,3 +158,71 @@ test('refresh button re-fetches history and explicit URLs carry targetId', async
 		method: 'POST',
 	})
 })
+
+function deferred<T>() {
+	let resolve!: (value: T) => void
+	let reject!: (error: Error) => void
+	const promise = new Promise<T>((fulfill, fail) => {
+		resolve = fulfill
+		reject = fail
+	})
+	return { promise, resolve, reject }
+}
+
+test.each(['resolves', 'rejects', 'returns HTTP 503'] as const)(
+	'ignores stale alpha request that %s after beta',
+	async (outcome) => {
+		stubServiceWorker()
+		const eventBody = (target: string) => ({
+			events: [{ v: 1, id: target, kind: 'done', title: target, ts: 1 }],
+		})
+		const alphaBody = deferred<ReturnType<typeof eventBody>>()
+		const alphaError = deferred<{ ok: false; status: number }>()
+		const readAlpha = vi.fn(() => alphaBody.promise)
+		const fetchMock = vi.fn(async (url: string) => {
+			if (url === '/agent/api/events/history?targetId=alpha') {
+				return outcome === 'returns HTTP 503' ? alphaError.promise : { ok: true, json: readAlpha }
+			}
+			if (url === '/agent/api/events/history?targetId=beta') {
+				return { ok: true, json: async () => eventBody('beta') }
+			}
+			return { ok: false, status: 500 }
+		})
+		let target = 'alpha'
+		const panel = createNotifyPanel({
+			basePath: '/agent',
+			targetMode: 'explicit',
+			getCurrentTargetId: () => target,
+			fetchFn: fetchMock as unknown as typeof fetch,
+		})
+		document.body.appendChild(panel.element)
+		panel.open()
+		await setImmediate()
+		expect(readAlpha).toHaveBeenCalledTimes(outcome === 'returns HTTP 503' ? 0 : 1)
+
+		target = 'beta'
+		const refresh = panel.element.querySelector<HTMLButtonElement>('.wt-notify-history-refresh')
+		if (!refresh) throw new Error('missing refresh button')
+		refresh.dispatchEvent(new Event('touchend', { bubbles: true }))
+		await setImmediate()
+		expect(fetchMock.mock.calls.filter(([url]) => url.includes('/api/events/history'))).toEqual([
+			['/agent/api/events/history?targetId=alpha'],
+			['/agent/api/events/history?targetId=beta'],
+		])
+		const history = panel.element.querySelector('.wt-notify-history-list')
+		const titles = () =>
+			Array.from(
+				history?.querySelectorAll('.wt-notify-history-title') ?? [],
+				(item) => item.textContent,
+			)
+		expect(titles()).toEqual(['beta'])
+
+		if (outcome === 'returns HTTP 503') alphaError.resolve({ ok: false, status: 503 })
+		else if (outcome === 'resolves') alphaBody.resolve(eventBody('alpha'))
+		else alphaBody.reject(new Error('stale body failed'))
+		await setImmediate()
+
+		expect(titles()).toEqual(['beta'])
+		expect(history?.querySelector('.wt-notify-history-error, .wt-notify-history-empty')).toBeNull()
+	},
+)
