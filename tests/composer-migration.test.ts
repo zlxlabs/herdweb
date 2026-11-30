@@ -40,13 +40,13 @@ test('the built projection migrates old draft JSON to the configured default tar
 	expect(localStorage.getItem(`${oldKey}:undefined`)).toBeNull()
 })
 
-test('mobile overlay keeps its controls when the composer has no migration target', async () => {
+async function initWithoutComposerTarget(getUserMedia = vi.fn()): Promise<void> {
 	vi.stubGlobal('isSecureContext', true)
 	vi.stubGlobal('AudioContext', class {})
 	vi.stubGlobal('AudioWorkletNode', class {})
 	Object.defineProperty(navigator, 'mediaDevices', {
 		configurable: true,
-		value: { getUserMedia: vi.fn() },
+		value: { getUserMedia },
 	})
 	Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 1 })
 	Object.defineProperty(document, 'fonts', {
@@ -54,7 +54,6 @@ test('mobile overlay keeps its controls when the composer has no migration targe
 		value: { ready: Promise.resolve() },
 	})
 	window.term = mockTerminal()
-	const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 	const overlayReady = vi.fn()
 	const hooks = createHookRegistry()
 	hooks.on('overlayReady', overlayReady)
@@ -62,6 +61,11 @@ test('mobile overlay keeps its controls when the composer has no migration targe
 	init({ ...config, targetCount: config.targets.length, defaultTargetId: '' }, hooks)
 
 	await vi.waitFor(() => expect(overlayReady).toHaveBeenCalledOnce())
+}
+
+test('mobile overlay keeps its controls when the composer has no migration target', async () => {
+	const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+	await initWithoutComposerTarget()
 	for (const control of ['drawer', 'dpad']) {
 		document
 			.querySelector<HTMLButtonElement>(`#wt-toolbar [data-herdweb-action="${control}-toggle"]`)
@@ -88,6 +92,46 @@ test('mobile overlay keeps its controls when the composer has no migration targe
 	)
 	expect(localStorage.getItem(oldKey)).toBe(draft)
 	expect(localStorage.getItem(`${oldKey}:`)).toBeNull()
+})
+
+test('touching the disabled composer microphone opens no voice connection and requests no mic', async () => {
+	const connect = vi.fn()
+	const getUserMedia = vi
+		.fn()
+		.mockRejectedValue(new DOMException('Fixture denies microphone permission', 'NotAllowedError'))
+	vi.stubGlobal(
+		'WebSocket',
+		class {
+			readonly readyState = 1
+			onopen: (() => void) | null = null
+
+			constructor() {
+				connect()
+				queueMicrotask(() => this.onopen?.())
+			}
+
+			send(): void {}
+			close(): void {}
+		},
+	)
+	vi.spyOn(console, 'error').mockImplementation(() => {})
+	await initWithoutComposerTarget(getUserMedia)
+	document
+		.querySelector<HTMLButtonElement>('#wt-toolbar [data-herdweb-action="voice-input"]')
+		?.click()
+	const mic = document.querySelector<HTMLButtonElement>(
+		'#wt-asr-composer[aria-hidden="false"] [data-herdweb-control="composer-mic"]',
+	)
+	if (!mic) throw new Error('expected the open composer microphone button')
+	expect(mic.disabled).toBe(true)
+	mic.dispatchEvent(new TouchEvent('touchstart', { bubbles: true }))
+	mic.dispatchEvent(new TouchEvent('touchend', { bubbles: true }))
+	// The socket fixture opens in a microtask, so capture would start before this task.
+	await new Promise<void>((resolve) => setTimeout(resolve, 0))
+	expect({
+		connections: connect.mock.calls.length,
+		micRequests: getUserMedia.mock.calls.length,
+	}).toEqual({ connections: 0, micRequests: 0 })
 })
 
 test.each([{}, { defaultTargetId: '' }])(
