@@ -67,7 +67,11 @@ async function boot(sessionId: string) {
 	const config = defineConfig({ asr: { enabled: true, autoEnter: false } })
 	document.body.innerHTML = '<div id="terminal"></div>'
 	vi.stubGlobal('WebSocket', Socket)
-	vi.stubGlobal('__herdwebConfig', { ...config, font: { ...config.font, cdnUrl: '' }, targetCount: 1 })
+	vi.stubGlobal('__herdwebConfig', {
+		...config,
+		font: { ...config.font, cdnUrl: '' },
+		targetCount: 1,
+	})
 	vi.stubGlobal('__herdwebBasePath', '/')
 	await import('../src/client-entry')
 	const socket = window.__herdwebSockets?.[0]
@@ -104,6 +108,14 @@ async function boot(sessionId: string) {
 	return { controller, hooks, send, socket }
 }
 
+function holdHook(): { promise: Promise<void>; release: () => void } {
+	let release!: () => void
+	const promise = new Promise<void>((resolve) => {
+		release = resolve
+	})
+	return { promise, release }
+}
+
 function flush(): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, 0))
 }
@@ -136,7 +148,7 @@ test('hook blocks once, then overlapping Send clicks yield one frame, pending re
 			expect(controller.preview.getText()).toBe('first draft')
 			reject.dispose()
 
-			const gate = Promise.withResolvers<void>()
+			const gate = holdHook()
 			let hookCalls = 0
 			hooks.on('beforeSendData', async () => {
 				hookCalls++
@@ -146,7 +158,7 @@ test('hook blocks once, then overlapping Send clicks yield one frame, pending re
 			send.click()
 			send.click()
 			expect(socket.inputActions()).toEqual([])
-			gate.resolve()
+			gate.release()
 			await flush()
 
 			const frames = socket.inputActions()
@@ -162,6 +174,8 @@ test('hook blocks once, then overlapping Send clicks yield one frame, pending re
 				data: 'first draft',
 			})
 			expect(frame.id).not.toBe('')
+			const wire = socket.sent.filter((payload) => JSON.parse(payload).type === 'input-action')
+			expect(wire).toEqual([JSON.stringify(frame)])
 			expect(write.mock.calls).toEqual([['first draft']])
 			expect(controller.preview.getPending()).toEqual({
 				status: 'pending',
@@ -198,9 +212,12 @@ test('hook blocks once, then overlapping Send clicks yield one frame, pending re
 test('a target round trip invalidates an older send without blocking the new draft', async () => {
 	const { controller, hooks, send, socket } = await boot('session-one')
 	try {
-		const gate = Promise.withResolvers<void>()
+		const stale = holdHook()
+		const current = holdHook()
+		const seen: string[] = []
 		hooks.on('beforeSendData', async ({ data }) => {
-			if (data === 'old draft') await gate.promise
+			seen.push(data)
+			await (data === 'old draft' ? stale.promise : current.promise)
 			return undefined
 		})
 		controller.preview.show('old draft')
@@ -209,10 +226,13 @@ test('a target round trip invalidates an older send without blocking the new dra
 		controller.setTarget('default')
 		controller.preview.show('new draft')
 		send.click()
+		stale.release()
 		await flush()
-		expect(socket.inputActions().map((frame) => frame.data)).toEqual(['new draft'])
-		gate.resolve()
+		expect(socket.inputActions()).toEqual([])
+		send.click()
+		current.release()
 		await flush()
+		expect(seen).toEqual(['old draft', 'new draft'])
 		expect(socket.inputActions().map((frame) => frame.data)).toEqual(['new draft'])
 	} finally {
 		controller.dispose()
