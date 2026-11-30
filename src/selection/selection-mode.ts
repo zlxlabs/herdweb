@@ -38,13 +38,15 @@ function readBufferSnapshot(term: XTerminal): BufferSnapshot {
 
 function copyTerminalTypography(snapshot: HTMLElement): number {
 	const rows = document.querySelector<HTMLElement>(TERMINAL_ROWS_SELECTOR)
-	if (!rows) return 0
-	const style = getComputedStyle(rows)
+	const row = rows?.firstElementChild
+	if (!row) return 0
+	const style = getComputedStyle(row)
+	const rowHeight = row.getBoundingClientRect().height
 	snapshot.style.fontFamily = style.fontFamily
 	snapshot.style.fontSize = style.fontSize
-	snapshot.style.lineHeight = style.lineHeight
+	snapshot.style.lineHeight = `${rowHeight}px`
 	snapshot.style.letterSpacing = style.letterSpacing
-	return rows.getBoundingClientRect().height
+	return rowHeight
 }
 
 function createOverlay(

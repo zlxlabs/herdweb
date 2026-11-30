@@ -5,7 +5,6 @@ import { LONG_PRESS_MS, attachLongPressGesture } from '../src/gestures/long-pres
 import { clampFontSize, touchDistance } from '../src/gestures/pinch'
 import {
 	attachScrollGesture,
-	averageY,
 	createScrollEngine,
 	pageSeq,
 	scrollSeq,
@@ -149,20 +148,6 @@ describe('resetLock', () => {
 		resetLock(lock)
 		expect(tryLock(lock, 'pinch')).toBe(true)
 		expect(lock.current).toBe('pinch')
-	})
-})
-
-describe('averageY', () => {
-	test('calculates average of two Y values', () => {
-		expect(averageY({ clientY: 100 }, { clientY: 200 })).toBe(150)
-	})
-
-	test('handles equal values', () => {
-		expect(averageY({ clientY: 50 }, { clientY: 50 })).toBe(50)
-	})
-
-	test('handles negative values', () => {
-		expect(averageY({ clientY: -10 }, { clientY: 30 })).toBe(10)
 	})
 })
 
