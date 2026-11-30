@@ -181,6 +181,54 @@ describe('SharedTerminalSession', () => {
 		expect(env.ZELLIJ).toBe('0')
 	})
 
+	test('launches a real PTY with the Herdr markers stripped and other fixture variables intact', async () => {
+		// The child reports shapes, never values other than the fixture TERM.
+		const fixture = `
+			const shape = (key) => ({
+				present: Object.hasOwn(process.env, key),
+				length: process.env[key]?.length ?? 0,
+			});
+			process.stdout.write(JSON.stringify({
+				HERDR_SESSION: shape('HERDR_SESSION'),
+				HERDR_SOCKET_PATH: shape('HERDR_SOCKET_PATH'),
+				TMUX: shape('TMUX'),
+				TERM: process.env.TERM,
+			}));
+		`
+		for (const markers of [true, false]) {
+			const originalEnv = process.env
+			let session: SharedTerminalSession
+			try {
+				// Replace the source only for the synchronous PTY spawn; don't inspect host values.
+				process.env = {
+					TERM: 'dumb',
+					TMUX: 'fake',
+					...(markers ? { HERDR_SESSION: 'nested', HERDR_SOCKET_PATH: '/fixture/herdr.sock' } : {}),
+				}
+				session = new SharedTerminalSession([process.execPath, '-e', fixture])
+			} finally {
+				process.env = originalEnv
+			}
+			try {
+				const recorder = createClientRecorder()
+				await session.addClient(recorder.client)
+				expect(await session.onExit).toEqual({ exitCode: 0, signal: null })
+				const output = recorder
+					.getMessages()
+					.map((message) => (message.type === 'output' ? message.data : ''))
+					.join('')
+				expect(JSON.parse(output), `parent Herdr markers present: ${markers}`).toEqual({
+					HERDR_SESSION: { present: false, length: 0 },
+					HERDR_SOCKET_PATH: { present: false, length: 0 },
+					TMUX: { present: true, length: 4 },
+					TERM: 'xterm-256color',
+				})
+			} finally {
+				await session.dispose()
+			}
+		}
+	})
+
 	test('closes connected clients when the PTY exits naturally', async () => {
 		const session = new SharedTerminalSession([
 			'bash',
