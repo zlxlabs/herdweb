@@ -993,6 +993,8 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 				snapshotDeadlineTimer = undefined
 				attachmentId = null
 				setConnectionStatus('disconnected', 'protocol-error')
+				// A new socket clears request-ID conflicts; it cannot fix an unknown or failed target.
+				if (message.reason === 'protocol-violation') scheduleReconnect()
 				return
 			case 'snapshot-failed':
 				if (attachRequestId === message.requestId && attachmentId === message.attachmentId)
@@ -1248,20 +1250,6 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 	function onOffline(): void {
 		suspendConnection()
 	}
-
-	function dispose(): void {
-		suspendConnection()
-		document.removeEventListener('visibilitychange', onVisibilityChange)
-		document.removeEventListener('freeze', onPageHide)
-		document.removeEventListener('resume', onPageShow)
-		window.removeEventListener('pagehide', onPageHide)
-		window.removeEventListener('pageshow', onPageShow)
-		window.removeEventListener('online', onOnline)
-		window.removeEventListener('offline', onOffline)
-		window.removeEventListener('beforeunload', dispose)
-	}
-	// Keep explicit teardown available without coupling it to a cancelable navigation event.
-	void dispose
 
 	document.addEventListener('visibilitychange', onVisibilityChange)
 	document.addEventListener('freeze', onPageHide)
