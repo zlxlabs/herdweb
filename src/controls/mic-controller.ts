@@ -743,7 +743,9 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		attachMicButton(button) {
 			if (buttonDisposers.has(button)) return
 			suppressSynthesisedMouse(button)
-			onTap(button, tapToggle)
+			onTap(button, () => {
+				if (!button.disabled) tapToggle()
+			})
 			button.setAttribute('aria-label', 'Toggle microphone')
 			button.setAttribute('aria-pressed', 'false')
 			button.dataset.micState = 'idle'

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { defaultDrawerButtons } from '../src/drawer/commands'
+import { defaultDrawerButtons } from '../src/config'
 
 describe('defaultDrawerButtons', () => {
 	test('has 30 commands', () => {
