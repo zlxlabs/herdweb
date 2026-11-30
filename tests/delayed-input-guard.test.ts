@@ -186,7 +186,9 @@ describe('T4b delayed-input attachment guard', () => {
 		term.setAttachment('att-a')
 		button.dispatchEvent(new TouchEvent('touchstart', { changedTouches: [t(2)] }))
 		button.dispatchEvent(new TouchEvent('touchend', { changedTouches: [t(2)] }))
-		button.dispatchEvent(new Event('click'))
+		const compatibilityClick = new MouseEvent('click', { bubbles: true })
+		Object.defineProperty(compatibilityClick, 'isTrusted', { value: true })
+		button.dispatchEvent(compatibilityClick)
 		expect(term.sent).toEqual(['\x7f'])
 	})
 
