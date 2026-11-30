@@ -81,7 +81,11 @@ class HerdwebPcmProcessor extends AudioWorkletProcessor {
 		}
 		this.pcmMessage.posted = ++this.postedCount
 		this.pcmMessage.final = final
-		this.port.postMessage(this.pcmMessage)
+		this.port.postMessage(
+			final
+				? { ...this.pcmMessage, samples: this.intBuffer.subarray(0, this.sampleOffset) }
+				: this.pcmMessage,
+		)
 		this.sampleOffset = 0
 	}
 

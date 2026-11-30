@@ -30,7 +30,7 @@ import { createSelectionMode } from './selection/selection-mode'
 import { createStartupResizeScheduler } from './startup-resize'
 import { applyTheme } from './theme/apply'
 import { createToolbar } from './toolbar/toolbar'
-import type { ClientConfigProjection, HerdwebConfig, XTerminal } from './types'
+import type { ClientConfig, ClientConfigProjection, XTerminal } from './types'
 import { createAttachmentGuard, resizeTerm, sendData, waitForTerm } from './util/terminal'
 import { showToast } from './util/toast'
 import { initHeightManager } from './viewport/height'
@@ -40,6 +40,7 @@ export { defineConfig } from './config'
 export { createHookRegistry }
 export type {
 	HerdwebConfig,
+	ClientConfig,
 	ClientConfigProjection,
 	HerdwebConfigOverrides,
 	ButtonAction,
@@ -62,7 +63,7 @@ export type { HookRegistry, SendSource } from './hooks/registry'
  * range may be wider than today's config. An empty string is treated as
  * absent (`Number('') === 0` would otherwise parse as a valid size).
  */
-function readPersistedFontSize(font: HerdwebConfig['font']): number {
+function readPersistedFontSize(font: ClientConfig['font']): number {
 	try {
 		const raw = readFontSizeFromStorage()
 		if (raw !== null && raw !== '') {
@@ -86,7 +87,7 @@ function isMobile(): boolean {
  */
 function setupHelpOverlay(
 	term: XTerminal,
-	config: HerdwebConfig,
+	config: ClientConfig,
 	version?: string,
 ): (() => void) | undefined {
 	try {
@@ -102,7 +103,7 @@ function setupHelpOverlay(
 function setupNotifyPanel(
 	basePath: string,
 	term: XTerminal,
-	targetMode: HerdwebConfig['targetMode'],
+	targetMode: ClientConfig['targetMode'],
 ): (() => void) | undefined {
 	try {
 		const panel = createNotifyPanel({
@@ -125,8 +126,8 @@ function setupNotifyPanel(
  */
 function setupKeyboard(
 	term: XTerminal,
-	config: HerdwebConfig,
-): { readonly effectiveConfig: HerdwebConfig; readonly keyboard: KeyboardController } {
+	config: ClientConfig,
+): { readonly effectiveConfig: ClientConfig; readonly keyboard: KeyboardController } {
 	const effectiveConfig = withKeyboardEscapeHatch(config)
 	const keyboard = createKeyboardController(term, effectiveConfig.mobile.keyboardMode)
 	return { effectiveConfig, keyboard }
@@ -149,14 +150,11 @@ function attachVoiceComposerMic(controller: MicController | undefined): void {
  * Config is embedded at build time.
  */
 export function init(
-	projectedConfig: ClientConfigProjection,
+	config: ClientConfigProjection,
 	hooks: HookRegistry = createHookRegistry(),
 	version?: string,
 	deps?: { openImageDrop?: () => void; basePath?: string },
 ): void {
-	// Browser projection only lacks server fields; client consumers only read projection fields.
-	/* oxlint-disable-next-line typescript/consistent-type-assertions -- client consumers only read projection fields */
-	const config = projectedConfig as unknown as HerdwebConfig
 	void waitForTerm()
 		// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: mobile overlay bootstrap is intentionally sequential
 		.then(async (term) => {
@@ -201,7 +199,7 @@ export function init(
 
 				document.title = `${config.name} · ${location.hostname.replace(/\..*/, '')}`
 
-				const targetPicker = projectedConfig.targetCount > 1 ? createTargetPicker(term) : null
+				const targetPicker = config.targetCount > 1 ? createTargetPicker(term) : null
 				if (targetPicker) {
 					document.body.appendChild(targetPicker.element)
 				}

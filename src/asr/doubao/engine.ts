@@ -313,7 +313,7 @@ class BrowserPcmCapture implements PcmCapture {
 				return
 			}
 			if (event.data.type === 'error') {
-				if (epoch === this.epoch) onError('audio-context')
+				if (epoch === this.epoch && !this.stopPromise) onError('audio-context')
 				return
 			}
 			if (epoch !== this.epoch) return
@@ -425,27 +425,8 @@ class BrowserPcmCapture implements PcmCapture {
 
 	async stop(): Promise<void> {
 		if (this.stopPromise) return this.stopPromise
-		const epoch = this.epoch
-		this.epoch++
-		const source = this.source
-		const stream = this.stream
-		const node = this.node
-		const context = this.context
-		const pause = this.keepAlive && this.hasPausableCapture(stream, context)
-		this.source = undefined
-		this.node = undefined
-		this.onSamples = undefined
-		if (!pause) {
-			this.stream = undefined
-			this.context = undefined
-		}
-		if (stream) this.clearCaptureSignals(stream, context)
-		if (node) node.onprocessorerror = null
-		source?.disconnect()
-		if (!pause) {
-			for (const track of stream?.getTracks() ?? []) track.stop()
-		}
-		const promise = this.stopCurrentEpoch(epoch, node, context, pause)
+		const pause = this.keepAlive && this.hasPausableCapture(this.stream, this.context)
+		const promise = this.stopCurrentEpoch(pause)
 		this.stopPromise = promise
 		void promise.then(
 			() => {
@@ -504,12 +485,10 @@ class BrowserPcmCapture implements PcmCapture {
 		await this.releaseCaptureResources()
 	}
 
-	private async stopCurrentEpoch(
-		epoch: number,
-		node: AudioWorkletNode | undefined,
-		context: AudioContext | undefined,
-		pause: boolean,
-	): Promise<void> {
+	private async stopCurrentEpoch(pause: boolean): Promise<void> {
+		const { epoch, source, stream, node, context } = this
+		if (stream) this.clearCaptureSignals(stream, context)
+		if (node) node.onprocessorerror = null
 		try {
 			if (node) {
 				await new Promise<void>((resolve, reject) => {
@@ -534,9 +513,18 @@ class BrowserPcmCapture implements PcmCapture {
 				})
 			}
 		} finally {
+			// The port delivers the tail before its ACK; keep this epoch open until then.
+			this.epoch++
+			this.onSamples = undefined
+			this.source = undefined
+			this.node = undefined
 			if (this.flushWaiter?.epoch === epoch) this.flushWaiter = undefined
-			node?.port.close()
-			node?.disconnect()
+			this.teardownGraph(source, node)
+			if (!pause) {
+				this.stream = undefined
+				this.context = undefined
+				for (const track of stream?.getTracks() ?? []) track.stop()
+			}
 			if (context && pause && context.state !== 'closed' && context.state !== 'suspended') {
 				await context.suspend()
 			} else if (context && !pause && context.state !== 'closed') {

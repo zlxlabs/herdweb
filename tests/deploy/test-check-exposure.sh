@@ -31,7 +31,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if mode == "exposed" and self.path == "/":
             body = b"<title>herdweb</title><div>xterm</div>FAKE_BODY_SHOULD_NOT_LEAK"
             self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-        elif mode == "exposed" and self.path == "/ws":
+        elif mode == "ws-only" and self.path == "/":
+            self.send_response(302); self.send_header("Location", "/login"); self.send_header("Content-Length", "0"); self.end_headers()
+        elif mode in ("exposed", "ws-only") and self.path == "/ws":
             self.send_response_only(101); self.send_header("Connection", "Upgrade"); self.send_header("Upgrade", "websocket"); self.end_headers(); self.close_connection = True
         elif mode == "protected":
             body = b"FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK"
@@ -57,9 +59,20 @@ run_check() {
   [[ "$rc" -eq "$expected_rc" ]] || fail "$label expected rc=$expected_rc, got rc=$rc"
   [[ "$output" != *FAKE_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked homepage body"
   [[ "$output" != *FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked protected body"
+  if [[ "$output" == *'FAIL: WebSocket 未受保护'* ]]; then
+    [[ "$output" != *'PASS: 协议假阴性护栏'* ]] || fail "$label reported a protocol guard PASS after a WebSocket FAIL"
+  fi
+  if [[ "$label" == ws-only ]]; then
+    [[ "$output" == *'PASS: 首页需要认证（status=302）'* ]] || fail 'ws-only homepage was not protected'
+    [[ "$output" == *'FAIL: WebSocket 未受保护'* ]] || fail 'ws-only did not report the unauthenticated upgrade'
+  fi
+  if [[ "$label" == protected ]]; then
+    [[ "$output" == *'PASS: 协议假阴性护栏 http1.1=403 default=403'* ]] || fail 'protected did not report the protocol guard PASS'
+  fi
 }
 
 start_server exposed; run_check exposed 1; stop_server
+start_server ws-only; run_check ws-only 1; stop_server
 start_server protected; run_check protected 0; stop_server
 python3 - "$SERVER_INFO" <<'PY_PORT'
 import pathlib, socket, sys
@@ -67,4 +80,4 @@ with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); pathlib.Path(sys.argv[1]).write_text(str(sock.getsockname()[1]), encoding="ascii")
 PY_PORT
 SERVER_URL="http://127.0.0.1:$(<"$SERVER_INFO")"; run_check unreachable 2
-printf 'PASS: exposure check covers exposed, protected, and unreachable local endpoints\n'
+printf 'PASS: exposure check covers exposed, ws-only, protected, and unreachable local endpoints\n'
