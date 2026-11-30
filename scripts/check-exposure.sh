@@ -65,10 +65,9 @@ check_websocket() {
     printf 'FAIL: WebSocket 无法判定（网络错误；http1.1=true）\n'; UNKNOWN=1; return
   fi
   if [[ "$status" == 101 ]]; then
-    printf 'FAIL: WebSocket 未受保护（status=%s；http1.1=true）\n' "$status"; EXPOSED=1
-  else
-    printf 'PASS: WebSocket 未完成未认证升级（status=%s；http1.1=true）\n' "$status"
+    printf 'FAIL: WebSocket 未受保护（status=%s；http1.1=true）\n' "$status"; EXPOSED=1; return
   fi
+  printf 'PASS: WebSocket 未完成未认证升级（status=%s；http1.1=true）\n' "$status"
   default_status=''
   default_status="$(ws_curl false)" || :
   if [[ ! "$default_status" =~ ^[0-9]{3}$ || "$default_status" == 000 ]]; then

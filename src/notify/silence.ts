@@ -102,13 +102,6 @@ export function createSilenceDetector(deps: SilenceDetectorDeps): SilenceDetecto
 			body: `已 ${config.quietMs / 1000} 秒无输出`,
 			ts,
 		}
-		logNotifyDecision({
-			outcome: 'accepted',
-			kind: 'silence',
-			id: event.id,
-			reason: 'armed-quiet',
-			bytes: trailingBytes,
-		})
 		deps.dispatch(event)
 
 		armed = false
