@@ -39,7 +39,7 @@ function trackDraftWrites() {
 	return write
 }
 
-async function recording() {
+async function recording(start = true) {
 	let onFinal: AsrFinalHandler | undefined
 	let onPartial: AsrTextHandler | undefined
 	const engine: AsrEngine = {
@@ -69,14 +69,14 @@ async function recording() {
 	if (!controller) throw new Error('missing composer')
 	const mic = document.createElement('button')
 	controller.attachMicButton(mic)
-	mic.click()
+	if (start) mic.click()
 	await Promise.resolve()
-	expect(controller.state).toBe('recording')
+	expect(controller.state).toBe(start ? 'recording' : 'idle')
 	return {
 		composer: controller,
 		mic,
 		final: () => onFinal?.('final'),
-		partial: () => onPartial?.('partial'),
+		partial: (text = 'partial') => onPartial?.(text),
 	}
 }
 
@@ -117,4 +117,27 @@ test('hidden during recording discards partial without rewriting the saved base'
 	expect(composer.preview.getText()).toBe('typed base')
 	expect(localStorage.getItem(key)).toBe(stored('typed base'))
 	expect(write).not.toHaveBeenCalled()
+})
+
+test('restores promoted timeout text after rerecording is hidden', async () => {
+	localStorage.setItem(key, stored('typed'))
+	const { composer, mic, partial } = await recording()
+	partial('first speech')
+	vi.advanceTimersByTime(20)
+	mic.click()
+	vi.advanceTimersByTime(3_000)
+	expect(composer.state).toBe('preview')
+	const promoted = localStorage.getItem(key)
+	mic.click()
+	await Promise.resolve()
+	partial('second speech')
+	vi.advanceTimersByTime(20)
+	expect(composer.preview.getText()).toBe('typed first speech second speech')
+	hidePage()
+	expect(composer.state).toBe('idle')
+	composer.dispose()
+	const { composer: reopened } = await recording(false)
+	expect(reopened.preview.getText()).toBe('typed first speech')
+	expect(localStorage.getItem(key)).toBe(stored('typed first speech'))
+	expect(promoted).toBe(stored('typed first speech'))
 })

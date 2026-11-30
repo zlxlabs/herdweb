@@ -451,13 +451,14 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		}
 	}
 
-	function finishPreview(sessionGeneration: number): void {
+	function finishPreview(sessionGeneration: number, text: string): void {
 		if (disposed || sessionGeneration !== generation || currentState !== 'waiting-final') return
 		const shouldSend = pendingAction === 'send'
 		pendingAction = undefined
 		generation++
 		cleanupSession()
-		transition(['waiting-final'], 'preview', 'final-timeout')
+		preview.show(text)
+		transition(['waiting-final'], 'preview', 'final-ready')
 		preview.showMessage('Ready to send. Edit the text or cancel.')
 		if (shouldSend) confirmPreview()
 	}
@@ -468,8 +469,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 			if (sequence <= appliedSeq) return
 			appliedSeq = sequence
 		}
-		preview.show(joinDraft(baseDraft, text))
-		if (currentState === 'waiting-final') finishPreview(sessionGeneration)
+		finishPreview(sessionGeneration, joinDraft(baseDraft, text))
 	}
 
 	function stopRecording(sessionGeneration: number): void {
@@ -479,7 +479,10 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		transition(['recording'], 'stopping', 'tap')
 		transition(['stopping'], 'waiting-final', 'stop-requested')
 		preview.showMessage('Finishing…')
-		finalTimer = setTimeout(() => finishPreview(sessionGeneration), WAITING_FINAL_TIMEOUT_MS)
+		finalTimer = setTimeout(
+			() => finishPreview(sessionGeneration, preview.getText()),
+			WAITING_FINAL_TIMEOUT_MS,
+		)
 		void engine.stop().catch((error: unknown) => {
 			console.error('herdweb: ASR stop failed', error)
 			if (currentState === 'waiting-final') showError('socket-closed', sessionGeneration)
