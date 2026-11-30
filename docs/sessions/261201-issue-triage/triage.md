@@ -1,0 +1,134 @@
+# herdweb 缺陷分诊 2026-12-01
+
+主脑：Claude Opus 5.5（分诊主脑，pane w67:p1）。简报：`~/.local/state/delegate/drafts/triage-batch5-261201/brief-herdweb.md`。
+风险档 personal；手工部署（无 deploy.yml）：全绿即合并，任何生产部署动作先问用户。在途实现卡上限 4。
+
+接续：上一轮 `docs/sessions/herdweb-261116-triage/design.md`（#222/#178/#221/#218 已结；#217 留 PR #224）。
+仍有效的锁定决策：不重跑、不加 timeout、不加 retry 来让 CI 变绿。
+
+## 1. 现场（开工时）
+
+- `origin/main` = `44d940454de54bb51ff6aceadf16290ab591fcd0`，自 11-16 无新提交；main 最近一次 CI（run 43811268378）success。
+- 本仓无在途派发（`delegate status`）；open PR 仅 #224（11-16 旧会话遗留，已认领）。
+- 范围内 open 缺陷 12 条：#217 #225 #228 #229 #230 #231 #232 #233 #235 #236 #237 #238。#229–#233 原无标签，已核实为缺陷并补 `type:bug` + `priority:P2`。
+
+## 2. 逐条核实（#63）
+
+主干即审计基线 44d9404，因此复跑各审计的 `rerun.sh` 即为「最新 main 实测」。命令：`bash <dispatch>/rerun.sh <lead worktree @44d9404> [node_modules]`，输出存 `/tmp/hw-triage/rerun/*.log`。
+
+| Issue | 结论 | 证据 |
+|---|---|---|
+| #229 #230 #231 #232 #233 | 成立 | 11-25 双家族交叉核验（codex-pi 召回 + grok-pi 源码证伪 CONFIRMED），基线 44d9404 = 当前 main；实现卡先写红测试（`red_on_base`）再修 |
+| #235 | 成立 | rerun：R3/R4/R5 变异后 `Tests 55 passed (55)`（守卫无测试）；R6 部分误配下原脚本 `FAIL: WebSocket 未受保护` 同时打印 `PASS: 协议假阴性护栏`；CX-1 为表格发现，由 K7a 先红后绿确认 |
+| #236 | 成立 | rerun `pass=12 fail=0`：`XDG_STATE_HOME=''` → `herdweb/7681`；`--host ''` 被接受并实绑 `::` |
+| #237 | 成立 | rerun：F1 `WebSocket=PCM+END (no tail)`；F2 `wire IDs=2, PTY writes=2`；F3 `after stale body=[beta,alpha]`；F4 `DELETE=429 … UI=Not subscribed`；F5 `rejected argv (rc=2), but unit overwritten`；S1–S3 确认 |
+| #238 | 成立 | rerun：F1–F5、M1–M5 全部命中（`只读校验通过 … @ 44d9404`） |
+| #228 | 成立 | 代码未变（`tap.ts` 仍为 400ms 墙钟窗口）；#227 只改测试绕开 |
+| #225 | 成立 | #227 合并后 PR #224 的 gate run 43811490443 仍出现 `[webkit-iphone] touch.spec.ts:68 drawer open → close → re-open cycle` 1 flaky |
+| #217 | 未复现 | 11-13 后约 8 次 CI 未再出现，本地负载 0/20；PR #224 已消除一处已证死锁并让复发可定位。处置见 R7 |
+
+## 3. 根因归并
+
+### R1 通知服务端：受理不原子、身份键不统一、裁剪非原子（#229 #232 #233 #238-F1/F2/M2/M3 #236-state）
+
+- **根因**：(a) `service.ts:420-421` 先 `dedup.add` 再 `appendEventLine`，写失败后内存认为已受理；内部生产者（静默定时器、`serve.ts:606` 重启播报、`serve.ts:631-645` onExit）直接调会抛的 `dispatchEvent`，定时器里抛出即崩进程。(b) 事件去重键（`service.ts:408`，含 targetId）与合并/延迟队列键（`attention-policy.ts:15`，只有 session）各自拼装；健康事件 `health.ts:103/121` 重启与退出共用同一 id。(c) 裁剪 `state.ts:79-80` 整批解析、`catch {}` 全吞，且 `state.ts:100` 直接 `writeFileSync` 覆写活文件（同文件 `:64` 已有 tmp+rename）。
+- **为何反复**：dispatch 是「会抛的命令式流程」，每个调用方自己决定 catch；键是调用点手拼字符串；写路径对坏数据不容错而读路径容错，问题被读路径掩盖。
+- **根治**：受理的提交点 = 历史追加成功：先查重、追加成功才登记去重；结果三态（invalid / persist-failed / accepted），HTTP 映射 400/500/202；内部生产者只能经一个记录日志、不抛的 `emit` 入口。身份键由单一模块派生：去重键 (targetId, kind, id)、合并键 (targetId, session)；健康 id 含 kind。裁剪逐行解析、跳坏行计数日志、tmp+rename 原子写。`XDG_STATE_HOME=''` 视同未设置。
+- **只修症状会漏**：其他内部生产者路径（重启播报、onExit）仍会抛；盘满时裁剪截断整份历史。
+
+### R2 composer：破坏性步骤先于前提成立（#230 #231 #237-F2）
+
+- **根因**：#230 hidden 处理按「是否录音中」二分，把 preview 态误当未完成录音并用 baseDraft 覆写已落盘终稿；#237-F2 pending 检查在 `await runBeforeSendData` 之前、占位在之后；#231 `build.ts` 投影缺 `defaultTargetId`，客户端以类型断言接收，迁移写到 `:undefined` 并先删旧 key。
+- **为何反复**：状态以分散布尔量表达，跨 await 的检查与提交分离；跨序列化边界的配置靠 `as` 断言而非构造函数类型约束。
+- **根治**：hidden 按显式状态分派，只取消 recording/waiting-final，preview/idle 不写草稿；发送在 await 前同步占位；投影由带类型的构建函数产生（禁 `as`），含 `defaultTargetId`；迁移目标 id 缺失时 fail fast，新 key 写成功前不删旧 key。验收测浏览器实际收到的 `__herdwebConfig`。
+
+### R3 ASR 停止序列先关闸后排空（#237-F1 #235-R3/R4/R5）
+
+- **根治**：stop = flush → 接收同代尾块直到 ACK → 再 epoch++/清回调；三处守卫补变异可杀测试。`engine.stop()/cancel()` 对外契约不变（与 K2 的停止/取消调用并行安全）。
+
+### R4 客户端异步结果未核实即落地（#237-F3/F4 #238-F4/M5）
+
+- **根治**：历史请求带所有权令牌，旧响应丢弃（与 #237-F2 同属「await 后的陈旧续体」，但文件不同分卡）；退订状态由服务端响应与浏览器回读共同决定，失败显示失败；SW 按 `registration.scope` 过滤窗口；notify.spec 删虚标断言并补真实点击路径。
+
+### R5 触摸手势生命周期：只认 happy path 终止事件 + 墙钟窗口（#228 #238-F3/F5/M1，Refs #225）
+
+- **根因**：`tap.ts` 在 touchend 激活并用 400ms 墙钟窗口吞补发 click；`pinch.ts` 无 touchcancel，锁释放依赖各适配器各自处理。
+- **根治**：tap 只认一个激活源（首选原生 click，配 `touch-action: manipulation`），执行器须先用 git 历史回答「为何必须在 touchend 激活」，若成立才退回事件序列闩锁并补清除条件（下一次 touchstart、鼠标类 pointerdown、keydown）；共享屏幕元素上 `touches.length === 0`（含 touchcancel、页面 hidden）时强制释放全部手势锁，使「某适配器忘了 touchcancel」不再可能。F5 行高按单行测量（几何 bug，随同区修）。
+- **测试**：`touch.spec.ts` 仍有 5 处真实 `.tap()`，11-16 的 drawer flaky 很可能就是 #228 本身，随 K5 改；WebKit 保留经浏览器输入路径的用例，断言一次触摸只切换一次。
+
+### R6 装配层：副作用先于校验、空串当已设置（#236-CLI #237-F5 #235-CX-2/CX-3）
+
+- **根治**：所有参数校验在任何写入/daemon-reload 之前；空 env 等同未设置；`--host ''` 解析期拒绝；check-exposure 101 分支补测试、去掉与 FAIL 矛盾的 PASS 文案。
+
+### R7 e2e 断言依赖墙钟（#225；#217）
+
+- **根治**：dpad 连发的精确时序下沉到 vitest 假时钟；e2e 只断言「按住期间至少 2 次、松开后不再增长」等可观察状态（不用 `page.clock`，它会冻结页面其他定时器）。touch drawer 部分归 K5。
+- **#217**：PR #224 终审通过后合并；本批卡全部跑完仍无复发，按「复现不出即关单」关闭，关单理由写「当前未复现，11-13 那次 30s 超时根因未知」。
+
+### R8 重连行为与清理（#235-CX-1 #237-S1/S2/S3 #238-M4/G5）
+
+- CX-1 是重连状态机行为变更，单独成卡（K7a，顺带同文件 S2）；纯删除与 PTY 环境子进程测试成卡 K7b。
+
+横切根因（写入每张卡验收）：**破坏性步骤先于其前提成功**（#232 先记去重、#231 先删旧 key、#237-F5 先覆写 unit、#230 旧稿覆写已落盘稿）——每张卡写明「哪个破坏性操作、前提是什么」；**测试不锁行为**——每张卡先把复现脚本落成回归测试（先红后绿）。
+
+## 4. 双顾问意见与裁决
+
+顾问报告：Codex astra `~/.local/state/agent-config/consult/20261201-012451-codex-astra-09e2bb/report.md`；CC fable5 `~/.local/state/agent-config/consult/20261201-012627-claude-fable-09e2bb/report.md`。
+
+| # | 意见 | 来源 | 裁决 |
+|---|---|---|---|
+| 1 | R1 实为三条因果链，同卡可修但分别写验收 | 两家 | 采纳：K1 一卡（文件重叠），验收按 (a)(b)(c) 分列 |
+| 2 | 去重键与合并键需不同的键，非「各处都漏」 | 两家 | 采纳：去重 (targetId,kind,id)，合并 (targetId,session)，由同一模块派生 |
+| 3 | 内部生产者不止静默定时器：重启播报、onExit 同类；`validateNotifyEventForMode` 本身会抛；结果三态 + 统一 emit | fable5 | 采纳 |
+| 4 | 去重表改为持久日志索引（启动时从历史重建） | fable5 | 驳回：无已报缺陷依赖跨重启去重；增加启动成本与新状态，说不出第二消费者。只做「追加成功才登记」 |
+| 5 | 裁剪 `writeFileSync` 覆写活文件，盘满截断整份历史 | fable5 | 采纳（新增数据丢失项，并入 K1 子单 #239） |
+| 6 | tap 只认原生 click 一个激活源；不要「无条件吞下一次 click」 | 两家 | 采纳为首选；执行器须先答「为何必须 touchend 激活」，成立才用带补充清除条件的闩锁 |
+| 7 | 手势锁改不变量：`touches.length===0` 强制释放全部锁 | fable5 | 采纳 |
+| 8 | #225 中独立于 K5 的部分提前到第一波 | 两家 | 采纳：K8 缩为 dpad，首波 |
+| 9 | dpad 用 `page.clock`（astra）vs 精确时序下沉 vitest、e2e 只断言可观察状态（fable5） | 冲突 | 裁决 fable5：`page.clock` 冻结页面其他定时器，会引入新耦合 |
+| 10 | touch.spec 归 K5（产品修复即修复） | fable5 | 采纳 |
+| 11 | #238-F5 是几何 bug，可能是 selection-mode flaky 真因 | fable5 | 采纳：仍在 K5（同区），修后观察 selection-mode 用例 |
+| 12 | K7 拆 CX-1 与删代码 | fable5 | 采纳：K7a / K7b |
+| 13 | `state.ts` 归属冲突（K1/K6） | 两家 | 采纳：`state.ts` 全归 K1 |
+| 14 | `serve.ts` 596-645 归 K1，不止再导出 | fable5 | 采纳：`serve.ts` 全归 K1，其余卡禁碰 |
+| 15 | `overlay-entry.ts` 用 `ClientConfigProjection`，K2 改类型、K7 删文件 | fable5 | 采纳：K7b 在 K2 合并后派 |
+| 16 | K2 hidden 处理与 K3 停止排空同一流程，先定契约 | fable5 | 采纳：契约=`engine.stop()/cancel()` 对外签名与语义不变，K3 只改内部顺序；两卡可并行 |
+| 17 | `tap.ts` 被 16 个文件引用 | fable5 | 采纳：K5 锁定 `tap.ts` 导出签名不变；其余卡变基后重跑 e2e |
+| 18 | #224 现在就合（astra：自身 CI 与门禁全绿即可；fable5：不该等 K8） | 两家 | 部分采纳：现在就送终审；门禁红的是 touch.spec flaky，按锁定决策不重跑洗绿，K5 合并后更新分支自然重跑再合 |
+| 19 | 健康 id 加 kind 后查是否被用作推送 tag / 客户端去重键 | fable5 | 采纳，写入 K1 验收 |
+| 20 | K4 降第二波 | fable5 | 采纳（K4 无数据丢失项） |
+
+## 5. 分批计划
+
+在途实现卡上限 4；依赖只按产物。所有卡 Base = 44d9404（K7b 除外）。
+
+| 卡 | 子单 / Fixes | 覆盖 | 依赖 | 文件所有权（独占） | 验收判据摘要 |
+|---|---|---|---|---|---|
+| K1 notify-server | #229 #232 #233 #239 | R1 | 无 | `src/notify/{service,state,health,silence,attention-policy,push,routes}.ts`、`src/serve.ts` | 写失败：首次 500，恢复后重放恰好入史一次；静默定时器写失败后进程存活且下一事件可受理；同目标同 startTime 重启+退出两事件都入史；两目标同名会话各自外发；坏行后仍裁剪到上限且有效行保留；裁剪原子写；`XDG_STATE_HOME=''` → 绝对默认路径 |
+| K2 composer | #230 #231 #240 | R2 | 无 | `src/controls/{mic-controller,asr-preview}.ts`、`build.ts`、`src/types.ts` | preview 后 hidden：localStorage 原始 JSON 逐字不变；挂起钩子双击同草稿：线上 1 个 id、PTY 1 次写；真实 bundle `__herdwebConfig` 含 `defaultTargetId`，迁移后正确 key 有稿、`:undefined` 不存在 |
+| K5 gestures | #228 #243（Refs #225） | R5 | 无 | `src/util/tap.ts`、`src/gestures/*`、`src/selection/selection-mode.ts`、`tests/playwright/{touch,selection-mode}.spec.ts` | webkit 真实输入路径一次触摸只切换一次（含卡顿注入）；捏合 touchcancel 后下一次单指滚动发出字节；选择模式在第 20 行打开滚动约 20×行高；`tap.ts` 导出签名不变 |
+| K8 dpad-timing | #225 | R7 | 无 | `tests/playwright/dpad.spec.ts`、`tests/dpad.test.ts` | 连发 300/100ms 精确时序在 vitest 假时钟锁住；e2e 只断言可观察状态；负载下 `--repeat-each` 0 flaky |
+| K4 notify-client | #242 | R4 | 无 | `src/controls/notify-panel.ts`、`src/sw-entry.ts`、`tests/playwright/notify.spec.ts` | 旧响应晚到列表只含新目标；DELETE 429 / 浏览器拒绝时显示失败且不宣告退订；SW 三态（正确窗口/仅错路径/无窗口）；notify.spec 无虚标标题 |
+| K3 asr-engine | #241 | R3 | 无 | `src/asr/doubao/engine.ts`、`src/asr/worklet-entry.ts`、`tests/asr-engine.test.ts` | 已知非零尾样本先于结束帧发出；R3/R4/R5 变异各自至少一个测试变红 |
+| K6 assembly | #244 | R6 | 无 | `cli.ts`、`src/cli/args.ts`、`scripts/install-prod.sh`、`scripts/check-exposure.sh`、`tests/deploy/*`（逐个点名） | 无效参数：unit 字节不变、无 systemctl argv；`XDG_CONFIG_HOME=''` 用默认；`--host ''` 拒绝；摘 101 分支测试变红；无矛盾 PASS |
+| K7a reconnect | #245 | R8 | 无 | `src/client-entry.ts`（及重连模块） | 非进程退出类 attach-rejected 后登记自动重连并恢复；局部 dispose 删除 |
+| K7b cleanup | #246 | R8 | K2 合并 SHA（`overlay-entry.ts` 引用 `ClientConfigProjection`） | `src/drawer/commands.ts`、`src/overlay-entry.ts`、`knip.json`、`vitest.config.ts`、`spikes/wheel-latency/probe.mjs`、相关测试 | 删除后 `pnpm run ci-check` 绿；PTY 子进程环境测试在标记存在/缺失两向断言 |
+
+
+波次：**第一波 K1、K2、K5、K8**；空位依次补 **K4 → K3 → K6 → K7a**；K7b 在 K2 合并后补。PR #224：终审通过后，K5 合并 → 更新分支 → CI 全绿 → 合并。
+
+每张卡：PR 正文只写 `Refs #N`；draft CI 一绿即派 codex 终审；通过标 ready → 完整 gate 全绿 → `with-merge-lease.sh` 合并 → 记记分卡。issue 由主脑在其全部条目落地后带证据关闭。
+
+## 6. 打回明细
+
+| 卡号 | PR | 第几轮 | 打回来源 | 问题类型 | 一句话原因 | 返修方式 |
+|---|---|---|---|---|---|---|
+
+## 7. 待用户批准
+
+（无。本仓手工部署，合并不触发部署；生产部署不在本批范围。）
+
+## 8. 进度
+
+- 01:20 开工；复跑 4 份 rerun.sh 全部命中；补标签 #229–#233；认领 PR #224。
+- 01:30 双顾问回复；建子单 #239–#246；PR #224 派 codex 终审。
