@@ -3,7 +3,7 @@ import type { ActionRegistry } from '../actions/registry'
 import { decorateKeyboardToggleButton } from '../controls/keyboard-controller'
 import type { MicController } from '../controls/mic-controller'
 import type { HookRegistry } from '../hooks/registry'
-import type { ControlButton, HerdwebConfig, XTerminal } from '../types'
+import type { ClientConfig, ControlButton, XTerminal } from '../types'
 import { el, svg } from '../util/dom'
 import { haptic } from '../util/haptic'
 import { conditionalFocus, isKeyboardOpen } from '../util/keyboard'
@@ -46,7 +46,7 @@ function createComposerIcon(): SVGSVGElement {
 }
 
 /** Activate ctrl sticky modifier */
-function activateCtrl(state: CtrlState, term: XTerminal, theme: HerdwebConfig['theme']): void {
+function activateCtrl(state: CtrlState, term: XTerminal, theme: ClientConfig['theme']): void {
 	state.active = true
 	state.generation = term.getAttachmentId?.()
 	if (state.buttonEl) {
@@ -57,7 +57,7 @@ function activateCtrl(state: CtrlState, term: XTerminal, theme: HerdwebConfig['t
 }
 
 /** Deactivate ctrl sticky modifier */
-function deactivateCtrl(state: CtrlState, theme: HerdwebConfig['theme']): void {
+function deactivateCtrl(state: CtrlState, theme: ClientConfig['theme']): void {
 	state.active = false
 	if (state.buttonEl) {
 		state.buttonEl.style.background = theme.black
@@ -72,7 +72,7 @@ function wireButton(
 	def: ControlButton,
 	term: XTerminal,
 	ctrlState: CtrlState,
-	config: HerdwebConfig,
+	config: ClientConfig,
 	registry: ActionRegistry,
 	hooks: HookRegistry,
 	openDrawer: () => void,
@@ -183,7 +183,7 @@ function buildRow(
 	buttons: readonly ControlButton[],
 	term: XTerminal,
 	ctrlState: CtrlState,
-	config: HerdwebConfig,
+	config: ClientConfig,
 	registry: ActionRegistry,
 	hooks: HookRegistry,
 	openDrawer: () => void,
@@ -243,7 +243,7 @@ interface ToolbarResult {
 /** Create the toolbar; empty rows are skipped (single-row by default) */
 export function createToolbar(
 	term: XTerminal,
-	config: HerdwebConfig,
+	config: ClientConfig,
 	openDrawer: () => void,
 	hooks: HookRegistry,
 	actions: ActionRegistry = createDefaultActionRegistry(),

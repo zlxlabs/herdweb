@@ -508,8 +508,6 @@ function mountNotifyStack(
 	return notifyService
 }
 
-export { extractSessionKey } from './notify/health'
-
 type ConnectionState = {
 	readonly id: string
 	readonly transport: ReturnType<typeof createSessionClient>
@@ -603,7 +601,7 @@ export async function serve(
 				currentSessionId: session.id,
 				now: Date.now(),
 				announce: () => {
-					notifyService.dispatchEvent(
+					notifyService.emit(
 						buildRestartEvent({
 							sessionKey: target.id,
 							targetMode: config.targetMode,
@@ -621,7 +619,7 @@ export async function serve(
 				config: config.notify.silence,
 				bytesInWindow: (windowMs) => session.bytesInWindow(windowMs),
 				lastOutputAt: () => session.lastOutputAt(),
-				dispatch: (event) => notifyService.dispatchEvent(event),
+				dispatch: notifyService.emit,
 				lastEventAt: (targetId, sessionKey) => notifyService.lastEventAt(targetId, sessionKey),
 			})
 			silenceDetectors.set(session.id, detector)
@@ -632,7 +630,7 @@ export async function serve(
 						detector.dispose()
 						silenceDetectors.delete(session.id)
 						const ts = Date.now()
-						notifyService.dispatchEvent(
+						notifyService.emit(
 							buildSessionEndEvent({
 								sessionKey: target.id,
 								targetMode: config.targetMode,

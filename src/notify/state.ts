@@ -1,8 +1,12 @@
 import {
 	appendFileSync,
+	closeSync,
 	existsSync,
+	fstatSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	writeFileSync,
 } from 'node:fs'
@@ -14,7 +18,7 @@ const EVENTS_FILE = 'events.jsonl'
 
 /** Resolve per-port notify state directory under XDG_STATE_HOME. */
 export function resolveNotifyStateDir(port: number): string {
-	const base = process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state')
+	const base = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state')
 	return join(base, 'herdweb', String(port))
 }
 
@@ -60,12 +64,16 @@ function isLastSessionStore(value: unknown): value is LastSessionStore {
 	return true
 }
 
+function writeTextFileAtomic(path: string, text: string, mode: number): void {
+	const tmpPath = `${path}.tmp-${process.pid}-${Date.now()}`
+	writeFileSync(tmpPath, text, { encoding: 'utf-8', mode })
+	renameSync(tmpPath, path)
+}
+
 /** Atomic JSON write via tmp+rename with explicit file mode. */
 export function writeJsonFileAtomic(path: string, value: unknown, mode = 0o644): void {
 	ensureStateDir(dirname(path))
-	const tmpPath = `${path}.tmp-${process.pid}-${Date.now()}`
-	writeFileSync(tmpPath, `${JSON.stringify(value)}\n`, { encoding: 'utf-8', mode })
-	renameSync(tmpPath, path)
+	writeTextFileAtomic(path, `${JSON.stringify(value)}\n`, mode)
 }
 
 function trimEventsFile(stateDir: string, limit: number): void {
@@ -76,30 +84,33 @@ function trimEventsFile(stateDir: string, limit: number): void {
 			.split('\n')
 			.filter((line) => line.length > 0)
 		if (lines.length <= limit * 2) return
-		const lanes = lines.map((line) => {
-			const parsed: unknown = JSON.parse(line)
-			if (isRecord(parsed) && parsed.v === 2 && typeof parsed.targetId === 'string') {
-				return parsed.targetId
+		const counts = new Map<string, number>()
+		const kept: string[] = []
+		let badLines = 0
+		for (const line of lines.reverse()) {
+			let parsed: unknown
+			try {
+				parsed = JSON.parse(line)
+			} catch {
+				badLines += 1
+				continue
 			}
-			return 'default'
-		})
-		const counts: Record<string, number> = {}
-		for (const lane of lanes) counts[lane] = (counts[lane] ?? 0) + 1
-		const skip: Record<string, number> = {}
-		for (const lane of Object.keys(counts)) skip[lane] = Math.max(0, (counts[lane] ?? 0) - limit)
-		const seen: Record<string, number> = {}
-		const kept = lines.filter((_, i) => {
-			const lane = lanes[i] ?? 'default'
-			const n = seen[lane] ?? 0
-			if (n < (skip[lane] ?? 0)) {
-				seen[lane] = n + 1
-				return false
-			}
-			return true
-		})
-		writeFileSync(path, `${kept.join('\n')}\n`, { encoding: 'utf-8', mode: 0o644 })
-	} catch {
-		// File may have been removed between append and deferred trim.
+			const lane =
+				isRecord(parsed) && parsed.v === 2 && typeof parsed.targetId === 'string'
+					? parsed.targetId
+					: 'default'
+			const count = counts.get(lane) ?? 0
+			if (count >= limit) continue
+			counts.set(lane, count + 1)
+			kept.push(line)
+		}
+		if (badLines > 0) {
+			console.warn(`herdweb: notify-trim-bad-lines path=${JSON.stringify(path)} count=${badLines}`)
+		}
+		writeTextFileAtomic(path, kept.length === 0 ? '' : `${kept.reverse().join('\n')}\n`, 0o644)
+	} catch (error) {
+		const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'unknown'
+		console.error(`herdweb: notify-trim-failed path=${JSON.stringify(path)} code=${code}`)
 	}
 }
 
@@ -108,7 +119,17 @@ export function appendEventLine(stateDir: string, event: NotifyEvent, limit: num
 	if (event.kind === 'test') return
 	ensureStateDir(stateDir)
 	const path = join(stateDir, EVENTS_FILE)
-	appendFileSync(path, `${JSON.stringify(event)}\n`, { encoding: 'utf-8', mode: 0o644 })
+	const line = `${JSON.stringify(event)}\n`
+	const fd = openSync(path, 'a+', 0o644)
+	try {
+		// Separate a torn last line from the event being committed now.
+		const { size } = fstatSync(fd)
+		const tail = Buffer.alloc(1)
+		const hasTail = size > 0 && readSync(fd, tail, 0, 1, size - 1) === 1
+		appendFileSync(fd, hasTail && tail[0] !== 10 ? `\n${line}` : line, 'utf-8')
+	} finally {
+		closeSync(fd)
+	}
 	setImmediate(() => trimEventsFile(stateDir, limit))
 }
 

@@ -3,6 +3,7 @@ import { defaultDpadKeys, dpadToggleButton } from './controls/dpad'
 import { keyboardToggleButton } from './controls/keyboard-controller'
 import { catppuccinMocha } from './theme/catppuccin-mocha'
 import type {
+	ClientConfig,
 	ControlButton,
 	DeepPartial,
 	HerdwebConfig,
@@ -121,7 +122,7 @@ const defaultRow2: HerdwebConfig['toolbar']['row2'] = []
  * The default row1 already carries voice-input, so this is a no-op for
  * default configs; it only patches custom rows that lack a voice entry.
  */
-export function withVoiceComposerEntry(config: HerdwebConfig): HerdwebConfig {
+export function withVoiceComposerEntry<T extends ClientConfig>(config: T): T {
 	if (!config.asr.enabled) return config
 
 	const rows = [config.toolbar.row1, config.toolbar.row2]

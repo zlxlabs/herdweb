@@ -326,16 +326,19 @@ export interface ClientConfigProjection {
 		readonly autoEnter: boolean
 	}
 	readonly targetMode: TargetMode
+	readonly defaultTargetId: string
 	readonly targetCount: number
 }
 
+/** Config shared by browser consumers and the server's resolved config. */
+export type ClientConfig = Omit<ClientConfigProjection, 'targetCount'>
+
 /** Full herdweb configuration */
-export interface HerdwebConfig extends Omit<ClientConfigProjection, 'targetCount'> {
+export interface HerdwebConfig extends ClientConfig {
 	readonly pwa: PwaConfig
 	readonly asr: AsrConfig
 	readonly notify: NotifyConfig
 	readonly targets: readonly TargetConfig[]
-	readonly defaultTargetId: string
 }
 
 /** Deep partial — allows overriding any nested subset of config */

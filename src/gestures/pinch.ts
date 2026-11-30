@@ -2,7 +2,7 @@ import { FONT_SIZE_STORAGE_KEY } from '../actions/registry'
 import type { FontConfig, XTerminal } from '../types'
 import { resizeTerm } from '../util/terminal'
 import type { GestureLock } from './lock'
-import { resetLock, tryLock } from './lock'
+import { attachGestureLockRelease, resetLock, tryLock } from './lock'
 
 /** Calculate distance between two touch points */
 export function touchDistance(
@@ -61,7 +61,8 @@ export function attachPinchGestures(term: XTerminal, font: FontConfig, lock: Ges
 		}
 	}
 
-	function onTouchEnd(): void {
+	function finishPinch(): void {
+		pinchStartDist = 0
 		if (lock.current !== 'pinch') return
 		// Persist the result once per gesture — the move phase must not write
 		if (term.options.fontSize !== pinchBaseFontSize) {
@@ -90,7 +91,9 @@ export function attachPinchGestures(term: XTerminal, font: FontConfig, lock: Ges
 		screen.addEventListener('touchmove', (e: Event) => onPinchMove(e as TouchEvent), {
 			passive: false,
 		})
-		screen.addEventListener('touchend', () => onTouchEnd(), { passive: true })
+		screen.addEventListener('touchend', finishPinch, { capture: true, passive: true })
+		screen.addEventListener('touchcancel', finishPinch, { capture: true, passive: true })
+		attachGestureLockRelease(screen, lock)
 	}
 
 	attach()

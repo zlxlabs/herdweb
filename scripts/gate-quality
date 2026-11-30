@@ -9,5 +9,6 @@ cd "$(dirname "$0")/.."
 mise trust --yes ./mise.toml
 mise install --yes
 mise exec -- pnpm install --frozen-lockfile
-mise exec -- pnpm exec playwright install --with-deps chromium webkit
-exec mise exec -- pnpm run ci-check
+# Gate runner preinstalls only Chromium system libraries; see gate-hub#2751 and herdweb#248.
+mise exec -- pnpm exec playwright install chromium
+HERDWEB_PW_PROJECTS=chromium-android exec mise exec -- pnpm run ci-check

@@ -1,12 +1,7 @@
 import type { ScrollConfig, XTerminal } from '../types'
 import { createAttachmentGuard, sendData } from '../util/terminal'
 import type { GestureLock } from './lock'
-import { resetLock, tryLock } from './lock'
-
-/** Average Y coordinate of two touches */
-export function averageY(t0: { clientY: number }, t1: { clientY: number }): number {
-	return (t0.clientY + t1.clientY) / 2
-}
+import { attachGestureLockRelease, resetLock, tryLock } from './lock'
 
 /** SGR mouse wheel escape sequence for a given direction */
 export function scrollSeq(direction: 'up' | 'down', x: number, y: number): string {
@@ -370,8 +365,9 @@ export function attachScrollGesture(
 		screenEl = screen
 		screen.addEventListener('touchstart', onTouchStart, { passive: true })
 		screen.addEventListener('touchmove', onTouchMove, { passive: false })
-		screen.addEventListener('touchend', onTouchEnd, { passive: true })
-		screen.addEventListener('touchcancel', onTouchCancel, { passive: true })
+		screen.addEventListener('touchend', onTouchEnd, { capture: true, passive: true })
+		screen.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: true })
+		attachGestureLockRelease(screen, lock)
 	}
 
 	attach()

@@ -1,4 +1,4 @@
-import type { ControlButton, FloatingButtonGroup, HerdwebConfig, XTerminal } from '../types'
+import type { ClientConfig, ControlButton, FloatingButtonGroup, XTerminal } from '../types'
 import { el } from '../util/dom'
 import { haptic } from '../util/haptic'
 import { conditionalFocus, isKeyboardOpen } from '../util/keyboard'
@@ -22,7 +22,7 @@ function renderButtonTable(title: string, buttons: readonly ControlButton[]): Do
 	return frag
 }
 
-function renderGestures(config: HerdwebConfig): DocumentFragment {
+function renderGestures(config: ClientConfig): DocumentFragment {
 	const frag = document.createDocumentFragment()
 	frag.appendChild(el('h2', {}, 'Gestures'))
 	const table = el('table')
@@ -65,7 +65,7 @@ function renderGestures(config: HerdwebConfig): DocumentFragment {
 }
 
 /** Build the help overlay content as a DocumentFragment — no innerHTML */
-function buildHelpContent(config: HerdwebConfig, version?: string): DocumentFragment {
+function buildHelpContent(config: ClientConfig, version?: string): DocumentFragment {
 	const frag = document.createDocumentFragment()
 
 	const closeBtn = el('button', { class: 'wt-help-close' }, '\u00D7')
@@ -103,7 +103,7 @@ interface HelpOverlayResult {
 /** Create the help overlay — opened via the `help` button action */
 export function createHelpOverlay(
 	term: XTerminal,
-	config: HerdwebConfig,
+	config: ClientConfig,
 	version?: string,
 ): HelpOverlayResult {
 	const overlay = el('div', { id: 'wt-help' })
