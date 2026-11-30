@@ -2,56 +2,46 @@ import type { XTerminal } from '../types'
 import { createAttachmentGuard } from './terminal'
 
 /**
- * Register a tap handler that works on both touch and non-touch devices.
+ * Activate on touchend for iOS Safari versions that drop the compatibility
+ * click even on dynamically created buttons (#19, 5af6dda). Leave touchend
+ * uncancelled so the browser can transfer focus on Android (d40fa46).
  *
- * ## Why module-level touchFired (not per-element)
- *
- * On touch devices, after touchend fires, the browser synthesises a click
- * ~4ms later at the same coordinates. When a touchend handler opens an
- * overlay (higher z-index) at those coordinates, the synthesised click
- * hit-tests against the overlay instead of the original button — closing
- * it immediately. A per-element guard only prevents double-fire on the
- * SAME element; module-level state prevents cross-element synthesised clicks.
- *
- * ## Why not preventDefault() on touchend
- *
- * The W3C Touch Events spec says preventDefault() on touchend suppresses
- * synthesised mouse events — the "correct" solution. But it was removed
- * (d40fa46) because without synthesised mousedown, focus stays on the
- * terminal textarea and Android re-shows the keyboard when toolbar buttons
- * are pressed. Restoring it would require blur() + reworking keyboard state
- * preservation (isKeyboardOpen/conditionalFocus) across 11 call sites.
- *
- * ## Why not Pointer Events (pointerup)
- *
- * preventDefault() on pointerup does NOT suppress compatibility mouse
- * events per the Pointer Events spec. The browser still synthesises
- * mousedown/mouseup/click from the underlying touch events.
+ * Consume the next trusted click across the document: the touch action may
+ * have opened an overlay at the same coordinates (e5a625d). Scripted clicks
+ * (such as opening a file picker) leave the latch armed for the browser's
+ * compatibility click. A new input sequence disarms it without a clock.
  */
+let pendingTouchClick = false
+const suppressedClicks = new WeakSet<Event>()
 
-let touchFired = false
-let touchGuardTimer: ReturnType<typeof setTimeout> | null = null
+function consumeTouchClick(event: Event): void {
+	if (!event.isTrusted || !pendingTouchClick) return
+	pendingTouchClick = false
+	// Keep that event suppressed along its entire path, including outer overlays.
+	suppressedClicks.add(event)
+}
+
+function onPointerDown(event: PointerEvent): void {
+	if (event.pointerType !== 'touch') _resetTouchGuard()
+}
 
 export function onTap(element: HTMLElement, handler: (e: Event) => void): void {
-	element.addEventListener('touchend', (e: TouchEvent) => {
-		// No preventDefault — allow the browser to synthesise mousedown/click,
-		// which transfers focus to the button and away from the terminal textarea.
-		// Without this, Android re-shows the keyboard when buttons are pressed.
-		// The module-level touchFired guard below prevents the handler from
-		// double-firing on this element AND prevents cross-element synthesised
-		// clicks from closing overlays that just opened at the same coordinates.
-		touchFired = true
-		handler(e)
-		if (touchGuardTimer !== null) clearTimeout(touchGuardTimer)
-		touchGuardTimer = setTimeout(() => {
-			touchFired = false
-			touchGuardTimer = null
-		}, 400)
+	// The DOM deduplicates these named capture listeners across registrations.
+	const doc = element.ownerDocument
+	doc.addEventListener('touchstart', _resetTouchGuard, { capture: true, passive: true })
+	doc.addEventListener('pointerdown', onPointerDown, true)
+	doc.addEventListener('keydown', _resetTouchGuard, true)
+	doc.addEventListener('click', consumeTouchClick, true)
+
+	element.addEventListener('touchend', (event) => {
+		pendingTouchClick = true
+		handler(event)
 	})
 
-	element.addEventListener('click', (e: Event) => {
-		if (touchFired) return
-		handler(e)
+	element.addEventListener('click', (event) => {
+		// A control wired before mounting can receive a click without traversing the document.
+		consumeTouchClick(event)
+		if (!suppressedClicks.has(event)) handler(event)
 	})
 }
 
@@ -98,11 +88,7 @@ export function onAttachmentTap(
 	})
 }
 
-/** Reset module-level touch guard state — test-only. */
+/** Reset the pending compatibility click, including between tests. */
 export function _resetTouchGuard(): void {
-	touchFired = false
-	if (touchGuardTimer !== null) {
-		clearTimeout(touchGuardTimer)
-		touchGuardTimer = null
-	}
+	pendingTouchClick = false
 }

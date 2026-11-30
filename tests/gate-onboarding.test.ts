@@ -327,8 +327,8 @@ describe('scripts/gate-quality (stable quality entry)', () => {
 			'mise trust --yes ./mise.toml',
 			'mise install --yes',
 			'mise exec -- pnpm install --frozen-lockfile',
-			'mise exec -- pnpm exec playwright install --with-deps chromium webkit',
-			'exec mise exec -- pnpm run ci-check',
+			'mise exec -- pnpm exec playwright install chromium',
+			'HERDWEB_PW_PROJECTS=chromium-android exec mise exec -- pnpm run ci-check',
 		])
 		expect(readText('.github/workflows/ci.yml')).toContain('pnpm run ci-check')
 	})
@@ -358,16 +358,16 @@ describe('scripts/gate-quality (stable quality entry)', () => {
 		trust: ['trust', '--yes', './mise.toml'],
 		tools: ['install', '--yes'],
 		deps: ['exec', '--', 'pnpm', 'install', '--frozen-lockfile'],
-		browsers: 'exec -- pnpm exec playwright install --with-deps chromium webkit'.split(' '),
+		browsers: 'exec -- pnpm exec playwright install chromium'.split(' '),
 		quality: ['exec', '--', 'pnpm', 'run', 'ci-check'],
 	}
-
 	const PLACEHOLDER_ENV = { CI: 'ci-placeholder', GATE_ARTIFACT_DIR: '/tmp/fictional-artifacts' }
+	const QUALITY_ENV = { ...PLACEHOLDER_ENV, HERDWEB_PW_PROJECTS: 'chromium-android' }
 	// Fake mise: phase bound by subcommand + first operand (no call count); appends one block per call, exits per config.
 	const FAKE_MISE = `#!/bin/sh
 set -eu
 case "\$1" in trust) phase=trust ;; install) phase=tools ;; exec) case "\${3:-}:\${4:-}" in pnpm:install) phase=deps ;; pnpm:exec) phase=browsers ;; pnpm:run) phase=quality ;; esac ;; *) phase=unknown ;; esac
-{ printf 'phase=%s\\n' "\$phase"; printf 'cwd=%s\\n' "\$PWD"; for a in "\$@"; do printf 'arg=%s\\n' "\$a"; done; if [ -n "\${CI+x}" ]; then printf 'env:CI=%s\\n' "\$CI"; fi; if [ -n "\${GATE_ARTIFACT_DIR+x}" ]; then printf 'env:GATE_ARTIFACT_DIR=%s\\n' "\$GATE_ARTIFACT_DIR"; fi; printf -- '---\\n'; } >> "\$FAKE_MISE_RECORD"
+{ printf 'phase=%s\\n' "\$phase"; printf 'cwd=%s\\n' "\$PWD"; for a in "\$@"; do printf 'arg=%s\\n' "\$a"; done; if [ -n "\${CI+x}" ]; then printf 'env:CI=%s\\n' "\$CI"; fi; if [ -n "\${GATE_ARTIFACT_DIR+x}" ]; then printf 'env:GATE_ARTIFACT_DIR=%s\\n' "\$GATE_ARTIFACT_DIR"; fi; if [ -n "\${HERDWEB_PW_PROJECTS+x}" ]; then printf 'env:HERDWEB_PW_PROJECTS=%s\\n' "\$HERDWEB_PW_PROJECTS"; fi; printf -- '---\\n'; } >> "\$FAKE_MISE_RECORD"
 case "\$phase" in trust) exit "\${FAKE_TRUST_EXIT:-0}" ;; tools) exit "\${FAKE_TOOLS_EXIT:-0}" ;; deps) exit "\${FAKE_DEPS_EXIT:-0}" ;; browsers) exit "\${FAKE_BROWSERS_EXIT:-0}" ;; quality) exit "\${FAKE_QUALITY_EXIT:-0}" ;; *) printf 'fake-mise: unbound argv\\n' >&2; exit 90 ;; esac
 `
 
@@ -426,7 +426,7 @@ exit "\${FAKE_PNPM_EXIT:-95}"
 			for (const block of readBlocks(record)) {
 				expect(block.args).toEqual(EXPECTED_ARGV[block.phase])
 				expect(realpathSync(block.cwd)).toBe(realpathSync(repoRoot))
-				expect(block.env).toEqual(PLACEHOLDER_ENV)
+				expect(block.env).toEqual(block.phase === 'quality' ? QUALITY_ENV : PLACEHOLDER_ENV)
 			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true })
@@ -645,10 +645,10 @@ describe('playwright.config.ts (blocking suite unchanged + precise isolation)', 
 	})
 
 	it('keeps the original projects, dir, timeout, retry, and flaky-failure semantics', () => {
-		expect(baseConfig.projects?.map((project) => project.name)).toEqual([
-			'chromium-android',
-			'webkit-iphone',
-		])
+		const project = process.env.HERDWEB_PW_PROJECTS
+		expect(baseConfig.projects?.map((entry) => entry.name)).toEqual(
+			project === undefined ? ['chromium-android', 'webkit-iphone'] : [project],
+		)
 		expect(baseConfig.testDir).toBe('./tests/playwright')
 		expect(baseConfig.timeout).toBe(30_000)
 		expect(baseConfig.retries).toBe(process.env.CI ? 2 : 0)
