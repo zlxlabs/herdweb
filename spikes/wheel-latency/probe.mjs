@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const nowMs = () => Date.now()
-import { ARTIFACTS_DIR, HerdrCapture, startCleanSession, teardown } from './lib.mjs'
+import { ARTIFACTS_DIR, startCleanSession, teardown } from './lib.mjs'
 
 const PANE = 'w1:p1'
 // SGR wheel-up at cell (40, 12) — matches task card and scroll.ts scrollSeq('up', 40, 12).
@@ -44,33 +44,6 @@ function intervalStats(events, t0, t1) {
 	const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length
 	const variance = intervals.reduce((a, v) => a + (v - mean) ** 2, 0) / intervals.length
 	return { count: ts.length, meanMs: mean, stdMs: Math.sqrt(variance), intervals }
-}
-
-function eventIndexAfter(events, t) {
-	for (let i = events.length - 1; i >= 0; i--) {
-		if (events[i].t <= t) return i
-	}
-	return -1
-}
-
-function countDataEvents(events, fromIdx) {
-	let n = 0
-	for (let i = fromIdx + 1; i < events.length; i++) {
-		if (events[i].type === 'data') n++
-	}
-	return n
-}
-
-function bytesFromEvents(events, fromIdx) {
-	let b = 0
-	for (let i = fromIdx + 1; i < events.length; i++) {
-		if (events[i].type === 'data') b += events[i].bytes
-	}
-	return b
-}
-
-function byteSizes(events, t0, t1) {
-	return events.filter((e) => e.type === 'data' && e.t >= t0 && e.t <= t1).map((e) => e.bytes)
 }
 
 async function prepareScrollablePane(cap) {
@@ -213,7 +186,6 @@ async function runProbe() {
 
 		// Quiet baseline before metric 1
 		await sleep(500)
-		const m1Start = cap.events.length
 		result.metric1 = await measureSingleLatency(cap)
 		result.metric1.sampleSize = SINGLE_N
 		console.log(
