@@ -2,13 +2,7 @@ import { getConnInfo } from '@hono/node-server/conninfo'
 import type { Context, Hono } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { type NotifyDecisionReason, logNotifyDecision } from './decision-log'
-import {
-	NotifyEventError,
-	type ParsedNotifyEvent,
-	isRecord,
-	parseNotifyEvent,
-	validateNotifyEventForMode,
-} from './events'
+import { NotifyEventError, type ParsedNotifyEvent, isRecord, parseNotifyEvent } from './events'
 import { parseHistoryLimitParam, readEventHistory } from './history'
 import {
 	type PushSubscriptionRecord,
@@ -17,7 +11,7 @@ import {
 	writeSubscriptions,
 } from './push'
 import { SlidingWindowRateLimiter } from './rate-limit'
-import type { NotifyService } from './service'
+import type { NotifyEventResult, NotifyService } from './service'
 import { type NotifySettings, readNotifySettings, writeNotifySettings } from './state'
 
 const EVENTS_RATE_LIMIT = 60
@@ -85,11 +79,33 @@ function denyInboundEvent(
 	return deny(c, deps, securityHeaders, message, status)
 }
 
+function dispatchFailureResponse(
+	c: Context,
+	deps: NotifyRouteDeps,
+	securityHeaders: Record<string, string>,
+	result: NotifyEventResult,
+): Response | undefined {
+	if (result.outcome === 'invalid') {
+		return denyInboundEvent(
+			c,
+			deps,
+			securityHeaders,
+			result.reason,
+			400,
+			'invalid-event',
+			result.reason,
+		)
+	}
+	if (result.outcome === 'persistence-failed') {
+		logNotifyDecision({ outcome: 'rejected', status: 500, detail: result.reason })
+		return deny(c, deps, securityHeaders, 'Internal Server Error', 500)
+	}
+	return undefined
+}
+
 async function handleInboundEvent(
 	c: Context,
 	deps: NotifyRouteDeps,
-	targetMode: 'single' | 'explicit',
-	targetIds: readonly string[],
 	eventsLimiter: SlidingWindowRateLimiter,
 ): Promise<Response> {
 	const securityHeaders = deps.securityHeadersForRequest(c.req.header('host'))
@@ -107,7 +123,6 @@ async function handleInboundEvent(
 	let parsed: ParsedNotifyEvent
 	try {
 		parsed = parseNotifyEvent(raw)
-		validateNotifyEventForMode(parsed, targetMode, targetIds)
 	} catch (error) {
 		if (error instanceof NotifyEventError) {
 			return denyInboundEvent(
@@ -123,8 +138,11 @@ async function handleInboundEvent(
 		return denyInboundEvent(c, deps, securityHeaders, 'invalid event', 400, 'invalid-event')
 	}
 
+	const result = deps.notifyService.dispatchEvent(parsed)
+	const failure = dispatchFailureResponse(c, deps, securityHeaders, result)
+	if (failure !== undefined) return failure
 	const ignoredFields = parsed.ignoredFields
-	if (ignoredFields.length > 0) {
+	if (ignoredFields.length > 0 && result.outcome !== 'duplicate') {
 		logNotifyDecision({
 			outcome: 'accepted',
 			kind: parsed.kind,
@@ -132,7 +150,6 @@ async function handleInboundEvent(
 			ignoredFields: ignoredFields.join(','),
 		})
 	}
-	const result = deps.notifyService.dispatchEvent(parsed)
 	const body = ignoredFields.length === 0 ? result : { ...result, ignoredFields }
 	return deps.withSecurityHeaders(c.json(body, 202), securityHeaders)
 }
@@ -194,7 +211,7 @@ export function registerNotifyRoutes(app: Hono, deps: NotifyRouteDeps): void {
 	const pushLimiter = new SlidingWindowRateLimiter(EVENTS_RATE_LIMIT, EVENTS_WINDOW_MS)
 
 	for (const route of deps.routeVariants(deps.basePath, '/api/events')) {
-		app.post(route, (c) => handleInboundEvent(c, deps, targetMode, targetIds, eventsLimiter))
+		app.post(route, (c) => handleInboundEvent(c, deps, eventsLimiter))
 	}
 
 	for (const route of deps.routeVariants(deps.basePath, '/api/events/history')) {
@@ -251,8 +268,11 @@ export function registerNotifyRoutes(app: Hono, deps: NotifyRouteDeps): void {
 					ts: Date.now(),
 				}),
 			)
-			deps.notifyService.dispatchEvent(parsed)
-			return deps.withSecurityHeaders(c.body(null, 202), securityHeaders)
+			const result = deps.notifyService.dispatchEvent(parsed)
+			return (
+				dispatchFailureResponse(c, deps, securityHeaders, result) ??
+				deps.withSecurityHeaders(c.body(null, 202), securityHeaders)
+			)
 		})
 	}
 

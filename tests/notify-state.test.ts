@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { NotifyEventError, parseNotifyEvent } from '../src/notify/events'
 import {
 	NOTIFY_SETTINGS_FILE,
@@ -84,6 +84,8 @@ describe('notify state', () => {
 	let stateDir: string | undefined
 
 	afterEach(() => {
+		vi.unstubAllEnvs()
+		vi.restoreAllMocks()
 		if (stateDir) rmSync(stateDir, { recursive: true, force: true })
 		stateDir = undefined
 	})
@@ -104,6 +106,50 @@ describe('notify state', () => {
 		await new Promise<void>((resolve) => setImmediate(resolve))
 		const afterTest = readFileSync(join(stateDir, 'events.jsonl'), 'utf-8').trim().split('\n')
 		expect(afterTest).toHaveLength(10)
+	})
+
+	test('empty XDG_STATE_HOME resolves like an unset variable; nonempty overrides it', () => {
+		const defaultDir = join(homedir(), '.local', 'state', 'herdweb', '7781')
+		vi.stubEnv('XDG_STATE_HOME', undefined)
+		expect(resolveNotifyStateDir(7781)).toBe(defaultDir)
+		vi.stubEnv('XDG_STATE_HOME', '')
+		expect(resolveNotifyStateDir(7781)).toBe(defaultDir)
+		vi.stubEnv('XDG_STATE_HOME', tmpdir())
+		expect(resolveNotifyStateDir(7781)).toBe(join(tmpdir(), 'herdweb', '7781'))
+	})
+
+	test('trims past a torn last line and retains the newest event on successive compactions', async () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-notify-state-'))
+		const path = join(stateDir, 'events.jsonl')
+		writeFileSync(path, `${JSON.stringify(validBase)}\n{"v":1,`)
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		for (const ids of [['first'], ['second', 'third'], ['fourth', 'fifth']]) {
+			for (const id of ids) appendEventLine(stateDir, { ...validBase, id }, 1)
+			await new Promise<void>((resolve) => setImmediate(resolve))
+			expect(readFileSync(path, 'utf8')).toBe(
+				`${JSON.stringify({ ...validBase, id: ids.at(-1) })}\n`,
+			)
+		}
+		expect(warn).toHaveBeenCalledTimes(1)
+		expect(warn).toHaveBeenCalledWith(
+			`herdweb: notify-trim-bad-lines path=${JSON.stringify(path)} count=1`,
+		)
+	})
+
+	test('a failed temporary write leaves the live JSONL bytes unchanged', async () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-notify-state-'))
+		const path = join(stateDir, 'events.jsonl')
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+		vi.spyOn(Date, 'now').mockReturnValue(123)
+		mkdirSync(`${path}.tmp-${process.pid}-123`)
+		for (const id of ['first', 'second', 'third'])
+			appendEventLine(stateDir, { ...validBase, id }, 1)
+		const before = readFileSync(path)
+		await new Promise<void>((resolve) => setImmediate(resolve))
+		expect(readFileSync(path)).toEqual(before)
+		expect(error).toHaveBeenCalledWith(
+			`herdweb: notify-trim-failed path=${JSON.stringify(path)} code=EISDIR`,
+		)
 	})
 
 	test('writeJsonFileAtomic preserves explicit file mode from tmp write', () => {

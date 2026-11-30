@@ -7,11 +7,11 @@ import {
 	type NotifyTaskRole,
 	type OutboundDecision,
 	PRESENCE_DEFER_MS,
-	coalesceSessionKey,
 	decideOutbound,
 } from '../src/notify/attention-policy'
 import type { NotifyEvent, NotifyKind, NotifyLevel, NotifyPresence } from '../src/notify/events'
 import { PRESENCE_FRESH_MS, parseNotifyEvent } from '../src/notify/events'
+import { coalesceSessionKey } from '../src/notify/identity'
 import { writeSubscriptions } from '../src/notify/push'
 import { createNotifyService } from '../src/notify/service'
 
@@ -123,11 +123,11 @@ describe('PRESENCE_FRESH_MS', () => {
 
 describe('coalesceSessionKey', () => {
 	test('uses session when present', () => {
-		expect(coalesceSessionKey(event('done', { session: 'dev' }))).toBe('dev')
+		expect(coalesceSessionKey(event('done', { session: 'dev' }))).toBe('["default","dev"]')
 	})
 
-	test('falls back to default when session is omitted', () => {
-		expect(coalesceSessionKey(event('done'))).toBe('default')
+	test('keeps the default target when session is omitted', () => {
+		expect(coalesceSessionKey(event('done'))).toBe('["default",null]')
 	})
 })
 

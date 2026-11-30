@@ -89,9 +89,7 @@ describe('createSilenceDetector', () => {
 		expect(h.dispatched[0]?.title).toBe('herdweb · dev 可能完工/卡住')
 		expect(h.dispatched[0]?.body).toBe('已 180 秒无输出')
 		expect(h.dispatched[0]?.session).toBe('dev')
-		expect(decisionLines()).toEqual([
-			'herdweb: notify decision accepted kind=silence id=silence:dev:3 reason=armed-quiet bytes=0',
-		])
+		expect(decisionLines()).toEqual([])
 		h.dispose()
 	})
 
@@ -106,9 +104,7 @@ describe('createSilenceDetector', () => {
 		busy = false
 		h.advance(180_000)
 		expect(h.dispatched).toHaveLength(1)
-		expect(decisionLines()).toEqual([
-			'herdweb: notify decision accepted kind=silence id=silence:dev:3 reason=armed-quiet bytes=0',
-		])
+		expect(decisionLines()).toEqual([])
 		h.advance(600_000)
 		expect(h.dispatched).toHaveLength(1)
 		expect(decisionLines().filter((line) => line.includes('skipped'))).toEqual([])
@@ -136,7 +132,7 @@ describe('createSilenceDetector', () => {
 		h.advance(180_000)
 		expect(h.dispatched).toHaveLength(2)
 		expect(decisionLines().filter((line) => line.includes('reason=cooldown'))).toEqual([])
-		expect(decisionLines().filter((line) => line.includes('accepted'))).toHaveLength(2)
+		expect(decisionLines()).toEqual([])
 		h.dispose()
 	})
 
