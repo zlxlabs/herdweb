@@ -48,7 +48,6 @@ export default defineConfig({
 				'vitest.config.ts',
 				'src/client-entry.ts',
 				'src/index.ts',
-				'src/overlay-entry.ts',
 				'src/types.ts',
 			],
 		},
