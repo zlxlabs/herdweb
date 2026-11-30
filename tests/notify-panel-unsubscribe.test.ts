@@ -11,27 +11,27 @@ import { readSubscriptions, writeSubscriptions } from '../src/notify/push'
 import { registerNotifyRoutes } from '../src/notify/routes'
 import { createNotifyService } from '../src/notify/service'
 
+const ENDPOINT = 'https://push.example/device'
+const STORED = { endpoint: ENDPOINT, keys: { p256dh: 'k', auth: 'a' }, lastSuccessAt: 1 }
+const DELETE_BODY = new TextEncoder().encode('{"endpoint":"https://push.example/device"}')
+
 beforeEach(() => GlobalRegistrator.register())
 afterEach(() => GlobalRegistrator.unregister())
 
-test.each([
-	[204, 'success', 'Not subscribed'],
-	[204, 'reject', '退订未完成：服务端已删除订阅，浏览器退订失败（browser rejected）'],
-	[204, 'false', '退订未完成：服务端已删除订阅，浏览器退订失败（浏览器未确认退订）'],
-	[429, 'success', '退订失败：服务端 HTTP 429'],
-	[429, 'reject', '退订失败：服务端 HTTP 429'],
-	['network', 'success', '退订失败：network offline'],
-] as const)('DELETE %s and browser %s', async (server, browser, message) => {
+function mount(getSubscription: () => Promise<unknown>): {
+	app: Hono
+	stateDir: string
+	panel: ReturnType<typeof createNotifyPanel>
+	deleteRequests: Request[]
+	deleteStatuses: number[]
+} {
 	const stateDir = mkdtempSync(join(tmpdir(), 'herdweb-unsubscribe-'))
 	const notifyService = createNotifyService({ stateDir, historyLimit: 20, sendPush: vi.fn() })
 	onTestFinished(() => {
 		notifyService.dispose()
 		rmSync(stateDir, { recursive: true, force: true })
 	})
-	const endpoint = 'https://push.example/device'
-	const subscription = { endpoint, keys: { p256dh: 'k', auth: 'a' }, lastSuccessAt: 1 }
-	writeSubscriptions(stateDir, [subscription])
-
+	writeSubscriptions(stateDir, [STORED])
 	const app = new Hono()
 	registerNotifyRoutes(app, {
 		basePath: '/agent',
@@ -42,60 +42,172 @@ test.each([
 		withSecurityHeaders: (response) => response,
 		isAllowedOrigin: () => true,
 	})
-	const unsubscribe =
-		browser === 'reject'
-			? vi.fn().mockRejectedValue(new Error('browser rejected'))
-			: vi.fn().mockResolvedValue(browser === 'success')
 	Object.defineProperty(navigator, 'serviceWorker', {
-		value: {
-			getRegistration: async () => ({
-				active: {},
-				pushManager: { getSubscription: async () => ({ endpoint, unsubscribe }) },
-			}),
-		},
+		value: { getRegistration: async () => ({ active: {}, pushManager: { getSubscription } }) },
 		configurable: true,
 	})
-
 	const deleteRequests: Request[] = []
 	const deleteStatuses: number[] = []
 	const fetchFn: typeof fetch = async (input, init) => {
 		const request = new Request(new URL(String(input), 'https://app.example'), init)
 		if (request.method !== 'DELETE') return app.fetch(request)
 		deleteRequests.push(request.clone())
-		if (server === 'network') throw new Error('network offline')
 		const response = await app.fetch(request)
 		deleteStatuses.push(response.status)
 		return response
 	}
 	const panel = createNotifyPanel({ basePath: '/agent', fetchFn })
 	document.body.appendChild(panel.element)
+	return { app, stateDir, panel, deleteRequests, deleteStatuses }
+}
+
+function parts(panel: ReturnType<typeof createNotifyPanel>): {
+	toggle: HTMLInputElement
+	status: Element
+} {
+	const toggle = panel.element.querySelector<HTMLInputElement>('.wt-notify-toggle')
+	const status = panel.element.querySelector('.wt-notify-status')
+	if (!toggle || !status) throw new Error('missing panel controls')
+	return { toggle, status }
+}
+
+test.each([
+	['success', 'null', 204, 'Not subscribed', false, 1],
+	['reject', 'present', 204, '退订失败：browser rejected', true, 0],
+	['false', 'present', 204, '退订失败：浏览器未确认退订', true, 0],
+	['false', 'null', 204, 'Not subscribed', false, 1],
+	['reject', 'null', 204, 'Not subscribed', false, 1],
+	[
+		'success',
+		'null',
+		429,
+		'浏览器已退订，服务端清理失败（服务端 HTTP 429）——下次推送时会自动清除',
+		false,
+		1,
+	],
+] as const)(
+	'browser %s then %s with DELETE %s',
+	async (browser, after, server, message, checked, deletes) => {
+		const record = { endpoint: ENDPOINT, unsubscribe: vi.fn() }
+		if (browser === 'reject') record.unsubscribe.mockRejectedValue(new Error('browser rejected'))
+		else record.unsubscribe.mockResolvedValue(browser === 'success')
+		let current: typeof record | null = record
+		const mounted = mount(async () => {
+			if (record.unsubscribe.mock.calls.length === 0) return current
+			current = after === 'present' ? record : null
+			return current
+		})
+		mounted.panel.open()
+		await setImmediate()
+		const { toggle, status } = parts(mounted.panel)
+		expect(status.textContent).toBe('Subscribed')
+		if (server === 429) {
+			for (let i = 0; i < 60; i++) await mounted.app.request('/agent/api/notify/settings')
+		}
+		toggle.click()
+		const pending = { checked: toggle.checked, disabled: toggle.disabled }
+		await vi.waitFor(() => expect(status.textContent).toBe(message))
+		expect(toggle.disabled).toBe(false)
+		expect(toggle.checked).toBe(checked)
+		expect(mounted.deleteRequests).toHaveLength(deletes)
+		if (deletes === 1) {
+			const [request] = mounted.deleteRequests
+			if (!request) throw new Error('missing DELETE request')
+			expect([request.method, request.url, request.headers.get('content-type')]).toEqual([
+				'DELETE',
+				'https://app.example/agent/api/push/subscription',
+				'application/json',
+			])
+			expect(new Uint8Array(await request.arrayBuffer())).toEqual(DELETE_BODY)
+			expect(mounted.deleteStatuses).toEqual([server])
+		}
+		expect(readSubscriptions(mounted.stateDir)).toEqual(
+			server === 204 && deletes === 1 ? [] : [STORED],
+		)
+		expect(record.unsubscribe).toHaveBeenCalledTimes(1)
+		expect(pending).toEqual({ checked: true, disabled: true })
+	},
+)
+
+test('browser success and a rejected DELETE keeps the ledger and shows cleanup failure', async () => {
+	const record = { endpoint: ENDPOINT, unsubscribe: vi.fn().mockResolvedValue(true) }
+	const mounted = mount(async () => (record.unsubscribe.mock.calls.length === 0 ? record : null))
+	const fetchError = new Error('network offline')
+	mounted.panel = createNotifyPanel({
+		basePath: '/agent',
+		fetchFn: async (input, init) => {
+			const request = new Request(new URL(String(input), 'https://app.example'), init)
+			if (request.method === 'DELETE') {
+				mounted.deleteRequests.push(request.clone())
+				throw fetchError
+			}
+			return mounted.app.fetch(request)
+		},
+	})
+	document.body.appendChild(mounted.panel.element)
+	mounted.panel.open()
+	await setImmediate()
+	const { toggle, status } = parts(mounted.panel)
+	toggle.click()
+	await vi.waitFor(() =>
+		expect(status.textContent).toBe(
+			'浏览器已退订，服务端清理失败（network offline）——下次推送时会自动清除',
+		),
+	)
+	expect(toggle.checked).toBe(false)
+	const [request] = mounted.deleteRequests
+	if (!request) throw new Error('missing DELETE request')
+	expect(new Uint8Array(await request.arrayBuffer())).toEqual(DELETE_BODY)
+	expect(readSubscriptions(mounted.stateDir)).toEqual([STORED])
+})
+
+test.each([
+	['reject', '退订失败：browser rejected'],
+	['false', '退订失败：浏览器未确认退订'],
+] as const)('reopen and a second click recover browser %s', async (browser, failure) => {
+	const record = {
+		endpoint: ENDPOINT,
+		unsubscribe:
+			browser === 'reject'
+				? vi.fn().mockRejectedValueOnce(new Error('browser rejected')).mockResolvedValue(true)
+				: vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
+	}
+	const { stateDir, panel } = mount(async () => record)
 	panel.open()
 	await setImmediate()
-	const toggle = panel.element.querySelector<HTMLInputElement>('.wt-notify-toggle')
-	if (!toggle) throw new Error('missing toggle')
-	const status = panel.element.querySelector('.wt-notify-status')
-	expect(status?.textContent).toBe('Subscribed')
-	expect(toggle.checked).toBe(true)
-	if (server === 429) {
-		for (let i = 0; i < 60; i++) await app.request('/agent/api/notify/settings')
-	}
-
+	const { toggle, status } = parts(panel)
 	toggle.click()
-	const pending = { checked: toggle.checked, disabled: toggle.disabled }
-	await vi.waitFor(() => expect(status?.textContent).toBe(message))
-	expect(toggle.disabled).toBe(false)
-	expect(toggle.checked).toBe(server !== 204 || browser !== 'success')
-	expect(deleteRequests).toHaveLength(1)
-	const [request] = deleteRequests
-	if (!request) throw new Error('missing DELETE request')
-	expect(request.method).toBe('DELETE')
-	expect(request.url).toBe('https://app.example/agent/api/push/subscription')
-	expect(request.headers.get('content-type')).toBe('application/json')
-	expect(new Uint8Array(await request.arrayBuffer())).toEqual(
-		new TextEncoder().encode('{"endpoint":"https://push.example/device"}'),
+	await vi.waitFor(() => expect(status.textContent).toBe(failure))
+	expect(toggle.checked).toBe(true)
+	expect(readSubscriptions(stateDir)).toEqual([STORED])
+	panel.close()
+	panel.open()
+	await setImmediate()
+	expect(status.textContent).toBe('Subscribed')
+	expect(toggle.checked).toBe(true)
+	toggle.click()
+	await vi.waitFor(() => expect(status.textContent).toBe('Not subscribed'))
+	expect(toggle.checked).toBe(false)
+	expect(readSubscriptions(stateDir)).toEqual([])
+	expect(record.unsubscribe).toHaveBeenCalledTimes(2)
+})
+
+test('reopen stays unsubscribed once the browser subscription is already gone', async () => {
+	const record = { endpoint: ENDPOINT, unsubscribe: vi.fn().mockResolvedValue(false) }
+	const reads: Array<typeof record | null> = [record, record, null]
+	const { stateDir, panel } = mount(
+		async () => (reads.length > 1 ? reads.shift() : reads[0]) ?? null,
 	)
-	expect(deleteStatuses).toEqual(server === 'network' ? [] : [server])
-	expect(readSubscriptions(stateDir)).toEqual(server === 204 ? [] : [subscription])
-	expect(unsubscribe).toHaveBeenCalledTimes(server === 204 ? 1 : 0)
-	expect(pending).toEqual({ checked: true, disabled: true })
+	panel.open()
+	await setImmediate()
+	const { toggle, status } = parts(panel)
+	toggle.click()
+	await vi.waitFor(() => expect(status.textContent).toBe('Not subscribed'))
+	expect(readSubscriptions(stateDir)).toEqual([])
+	panel.close()
+	panel.open()
+	await setImmediate()
+	expect(status.textContent).toBe('Not subscribed')
+	expect(toggle.checked).toBe(false)
+	expect(record.unsubscribe).toHaveBeenCalledTimes(1)
 })

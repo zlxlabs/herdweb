@@ -394,32 +394,43 @@ export function createNotifyPanel(deps: NotifyPanelDeps): NotifyPanelResult {
 	async function unsubscribe(): Promise<void> {
 		toggle.checked = true
 		toggle.disabled = true
-		let serverDeleted = false
+		let browserDone = false
 		try {
 			const registration = await getRegistration()
 			if (!registration) throw new Error('Service Worker 不可用')
 			const sub = await registration.pushManager.getSubscription()
 			if (!sub) throw new Error('浏览器没有可退订的订阅')
+			let released = false
+			try {
+				released = await sub.unsubscribe()
+			} catch (error) {
+				const remaining = await registration.pushManager.getSubscription()
+				if (remaining) throw error
+				released = true
+			}
+			if (!released) {
+				const remaining = await registration.pushManager.getSubscription()
+				if (remaining) throw new Error('浏览器未确认退订')
+			}
+			browserDone = true
+			toggle.checked = false
 			const response = await fetchFn(joinBasePath(deps.basePath, '/api/push/subscription'), {
 				method: 'DELETE',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ endpoint: sub.endpoint }),
 			})
 			if (!response.ok) throw new Error(`服务端 HTTP ${response.status}`)
-			serverDeleted = true
-			if (!(await sub.unsubscribe())) throw new Error('浏览器未确认退订')
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error)
 			setStatus(
-				serverDeleted
-					? `退订未完成：服务端已删除订阅，浏览器退订失败（${reason}）`
+				browserDone
+					? `浏览器已退订，服务端清理失败（${reason}）——下次推送时会自动清除`
 					: `退订失败：${reason}`,
 			)
 			return
 		} finally {
 			toggle.disabled = false
 		}
-		toggle.checked = false
 		refreshPermStatus()
 		setStatus('Not subscribed')
 	}

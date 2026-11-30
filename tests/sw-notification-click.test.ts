@@ -10,6 +10,7 @@ test.each([
 	['/app/', ['/other/'], -1],
 	['/app/', [], -1],
 	['/app', ['/application/', '/app?target=beta'], 1],
+	['/app/', ['/app/?target=older', '/app/?target=newer'], 0],
 ] as const)('notificationclick in %s selects from %j', async (scope, paths, selected) => {
 	const origin = 'https://app.example'
 	const windows = paths.map((path) => ({
