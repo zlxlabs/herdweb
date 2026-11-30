@@ -126,8 +126,10 @@ describe('coalesceSessionKey', () => {
 		expect(coalesceSessionKey(event('done', { session: 'dev' }))).toBe('["default","dev"]')
 	})
 
-	test('keeps the default target when session is omitted', () => {
-		expect(coalesceSessionKey(event('done'))).toBe('["default",null]')
+	test('falls back to default when session is omitted', () => {
+		expect(coalesceSessionKey(event('done'))).toBe(
+			coalesceSessionKey(event('done', { session: 'default' })),
+		)
 	})
 })
 

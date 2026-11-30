@@ -15,7 +15,7 @@ import {
 	targetIdForNotifyEvent,
 	validateNotifyEventForMode,
 } from './events'
-import { coalesceSessionKey, dedupEventKey, sessionIdentityKey } from './identity'
+import { coalesceSessionKey, dedupEventKey, lastEventIdentityKey } from './identity'
 import {
 	type PushSubscriptionRecord,
 	STALE_SUBSCRIPTION_MS,
@@ -437,8 +437,10 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 			const blocked = commitEvent(normalized)
 			if (blocked !== undefined) return blocked
 
-			const key = coalesceSessionKey(normalized)
-			lastByIdentity.set(key, normalized.ts)
+			lastByIdentity.set(
+				lastEventIdentityKey(targetIdForNotifyEvent(normalized), normalized.session),
+				normalized.ts,
+			)
 			// Only an explicit absence signal (likely-away / unknown / stale
 			// presenceAt) or away mode releases the session's deferred event;
 			// a missing presence field means the producer made no inference and
@@ -451,7 +453,7 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 				normalized.presence === 'unknown' ||
 				(normalized.presence === 'likely-present' && !isFreshLikelyPresent(normalized, nowMs))
 			if (awayMode() || explicitAbsence) {
-				flushDeferredPresenceFor(key)
+				flushDeferredPresenceFor(coalesceSessionKey(normalized))
 			}
 			const decision = decideOutbound(normalized, { awayMode: awayMode(), now: nowMs })
 			if (decision.action === 'withhold') {
@@ -485,7 +487,7 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 				}
 				reason = result.reason
 			} catch (error) {
-				reason = error instanceof Error ? error.message : String(error)
+				reason = error instanceof Error ? (error.stack ?? error.message) : String(error)
 			}
 			console.error(
 				`herdweb: notify-emit-failed ${JSON.stringify({ kind: event.kind, targetId: targetIdForNotifyEvent(event), id: event.id, reason })}`,
@@ -515,7 +517,7 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 		},
 
 		lastEventAt(targetId: string, session?: string): number | undefined {
-			return lastByIdentity.get(sessionIdentityKey(targetId, session))
+			return lastByIdentity.get(lastEventIdentityKey(targetId, session))
 		},
 
 		flushDeferredPresence(): void {

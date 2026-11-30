@@ -42,6 +42,32 @@ test('invalid internal event returns a failure without recording or sending it',
 	}
 })
 
+test('emit logs an unexpected Error stack on one line without throwing', () => {
+	const stateDir = mkdtempSync(join(tmpdir(), 'herdweb-emit-stack-'))
+	const error = new Error('clock broke')
+	const notifyService = createNotifyService({
+		stateDir,
+		historyLimit: 10,
+		now: () => {
+			throw error
+		},
+	})
+	const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		notifyService.emit({ v: 1, id: 'stack', kind: 'test', title: 'T', ts: 1_700_000_000_000 })
+		expect(error.stack).toContain('\n')
+		expect(log.mock.calls).toEqual([
+			[
+				`herdweb: notify-emit-failed ${JSON.stringify({ kind: 'test', targetId: 'default', id: 'stack', reason: error.stack })}`,
+			],
+		])
+	} finally {
+		log.mockRestore()
+		notifyService.dispose()
+		rmSync(stateDir, { recursive: true, force: true })
+	}
+})
+
 test('failed HTTP append allows replay of the exact producer request bytes', async () => {
 	const stateDir = mkdtempSync(join(tmpdir(), 'herdweb-accept-'))
 	const history = join(stateDir, 'events.jsonl')

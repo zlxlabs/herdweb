@@ -30,14 +30,17 @@ beforeEach(() => {
 		},
 	])
 	sendPush.mockReset().mockResolvedValue({ statusCode: 201, headers: {}, body: '' })
+})
+
+function startService(targetMode: 'single' | 'explicit' = 'explicit'): void {
 	service = createNotifyService({
 		stateDir,
 		historyLimit: 10,
-		targetMode: 'explicit',
-		targetIds: ['alpha', 'beta'],
+		targetMode,
+		targetIds: targetMode === 'explicit' ? ['alpha', 'beta'] : ['default'],
 		sendPush,
 	})
-})
+}
 
 afterEach(async () => {
 	await service.awaitInFlight(1000)
@@ -51,6 +54,7 @@ function pushed(): NotifyEvent[] {
 }
 
 test('restart and session end for the same target and start time each persist and push', async () => {
+	startService()
 	const info = {
 		targetMode: 'explicit',
 		targetId: 'alpha',
@@ -71,6 +75,7 @@ test('restart and session end for the same target and start time each persist an
 })
 
 test('dedup requires the same target, kind and id', () => {
+	startService()
 	const asking = { ...base, id: 'same', kind: 'asking' } as const
 	const ciRed = { ...asking, kind: 'ci-red' } as const
 	const beta = { ...asking, targetId: 'beta' }
@@ -80,6 +85,7 @@ test('dedup requires the same target, kind and id', () => {
 })
 
 test('done coalesces only within the same target and session', async () => {
+	startService()
 	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 	const first = { ...base, id: 'alpha-first', kind: 'done' } as const
 	const last = { ...first, id: 'alpha-last' }
@@ -92,6 +98,7 @@ test('done coalesces only within the same target and session', async () => {
 })
 
 test('beta absence does not release alpha presence deferral in the same named session', async () => {
+	startService()
 	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 	const alpha = { ...base, id: 'alpha', kind: 'asking', presence: 'likely-present' } as const
 	const beta = { ...alpha, targetId: 'beta', id: 'beta' }
@@ -101,4 +108,40 @@ test('beta absence does not release alpha presence deferral in the same named se
 	expect(pushed()).toEqual([beta])
 	vi.advanceTimersByTime(PRESENCE_DEFER_MS)
 	expect(pushed()).toEqual([beta, alpha])
+})
+
+const v1 = { v: 1, title: 'T', ts: base.ts } as const
+
+test('v1 done with omitted and explicit default sessions coalesce to the last event', () => {
+	startService('single')
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+	const first = { ...v1, id: 'omitted', kind: 'done' } as const
+	const last = { ...first, id: 'explicit', session: 'default', ts: first.ts + 1 }
+	expect(service.dispatchEvent(first).outcome).toBe('coalesced')
+	expect(service.dispatchEvent(last).outcome).toBe('coalesced')
+	expect(pushed()).toEqual([])
+	vi.advanceTimersByTime(DONE_COALESCE_MS)
+	expect(pushed()).toEqual([last])
+	// Sharing a queue must not merge the timestamps used by silence detection.
+	expect(service.lastEventAt('default')).toBe(first.ts)
+	expect(service.lastEventAt('default', '')).toBe(first.ts)
+	expect(service.lastEventAt('default', 'default')).toBe(last.ts)
+})
+
+test('v1 explicit default absence immediately releases an asking with omitted session', () => {
+	startService('single')
+	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+	const asking = { ...v1, id: 'waiting', kind: 'asking', presence: 'likely-present' } as const
+	expect(service.dispatchEvent(asking).outcome).toBe('deferred')
+	expect(pushed()).toEqual([])
+	service.dispatchEvent({
+		...asking,
+		id: 'away',
+		session: 'default',
+		presence: 'likely-away',
+		level: 'fyi',
+	})
+	expect(pushed()).toEqual([asking])
+	vi.advanceTimersByTime(PRESENCE_DEFER_MS)
+	expect(pushed()).toEqual([asking])
 })
