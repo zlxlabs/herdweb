@@ -27,38 +27,10 @@ test.afterEach(async ({ page: _page }, testInfo) => {
 })
 
 async function openDpad(page: Page) {
-	// Synthetic touchend instead of .tap(): a real tap makes webkit synthesise a
-	// compat mouse click on ✥ ~4ms later, and tap.ts can only suppress that click
-	// inside a 400ms wall-clock window. Under runner CPU contention the click can
-	// be delivered after the window expired, toggling the pad CLOSED again — the
-	// pad then disappears between openDpad and the next interaction (CI runs
-	// 43801950871/43802465799: "key has no bounding box"; load repro: .tap() on ↓
-	// stuck 30s on "element is not visible"). dispatchEvent generates no compat
-	// click, so the open state is stable. Same idiom as selection-mode's drawer.
-	await page
-		.locator('#wt-toolbar button', { hasText: '✥' })
-		.dispatchEvent('touchend', { touches: [], changedTouches: [], targetTouches: [] })
-	await expect(page.locator('#wt-dpad')).toHaveClass(/open/)
-	// Key taps emit input frames the client drops while not synced (by design,
-	// with a "Not sent" notice): on webkit a transient socket-error ~120ms after
-	// first sync left a ~1.1s reconnect window that swallowed the ↓ tap
-	// (run 43361349896 attempt 2). Wait out any transient reconnect before taps.
-	await expect
-		.poll(() => page.evaluate(() => window.term?.getConnectionStatus().state), {
-			timeout: 10_000,
-		})
-		.toBe('synced')
-}
-
-/** Print every byte the PTY receives as a hex line on screen */
-async function startByteEcho(page: Page): Promise<void> {
-	await page.evaluate(() => {
-		window.term?.input(
-			"printf 'byte-ready\\n'; stty -echo -icrnl; while IFS= read -rsn1 -d '' c || [ -n \"$c\" ]; do printf '%02x\\n' \"'$c\"; done\r",
-			true,
-		)
-	})
-	await expect(page.locator('body')).toContainText('byte-ready')
+	// Exercise the real toolbar tap, including WebKit's compatibility click.
+	// onTap consumes that follow-up click by event sequence, not by elapsed time.
+	await page.locator('#wt-toolbar button', { hasText: '✥' }).tap()
+	await expect(page.locator('#wt-dpad')).toHaveClass(/\bopen\b/)
 }
 
 async function screenText(page: Page): Promise<string> {
@@ -72,13 +44,14 @@ async function screenText(page: Page): Promise<string> {
  * too) until `until` observes the held press's effect, then release.
  *
  * The release must not happen before the page-side timers produced their effect:
- * a held key starts its timers (300ms delay, then 100ms interval / one long-press
- * shot) only after mousedown is processed, and mouseup clears any timer that has
- * not fired yet. A fixed wall-clock hold is bounded by test-process time, which
- * decouples from the page under runner CPU contention (CI run 43801950871: zero
- * input frames during an 800ms hold). Waiting for the observable echo while
- * still held removes the coupling without extending any timeout. If `until`
- * throws, the key is still released so the failure dump shows the real state.
+ * a held key starts its timers (300ms delay, then 100ms repeat interval, or a
+ * single shot at 500ms for Enter) only after mousedown is processed. Mouseup
+ * clears timers that have not fired yet. A fixed wall-clock hold is bounded by
+ * test-process time, which decouples from the page under runner CPU contention
+ * (CI run 43801950871: zero input frames during an 800ms hold). Waiting for
+ * the observable echo while still held removes the coupling without extending
+ * any timeout. If `until` throws, the key is still released so the failure dump
+ * shows the real state.
  */
 async function holdKey(
 	page: Page,
@@ -105,43 +78,60 @@ test('✥ opens the d-pad: nine keys, 📋, ⏎ alt badge, and the drag handle',
 	await expect(dpad.locator('button', { hasText: '⏎' })).toHaveClass(/wt-dpad-has-alt/)
 })
 
-test('tap ↓ sends the down-arrow sequence', async ({ page }) => {
-	await startByteEcho(page)
-	await openDpad(page)
-
-	await page.locator('#wt-dpad button', { hasText: '↓' }).tap()
-
-	await expect.poll(() => screenText(page)).toContain('1b5b42')
-})
-
-test('holding ⏎ sends \\n (0a) and never \\r (0d)', async ({ page }) => {
-	await startByteEcho(page)
-	await openDpad(page)
-
-	// Hold until the newline echo shows up, then release (see holdKey). The
-	// echoed command text and prompt cannot contain '0a', so the first match is
-	// the dispatch itself.
-	await holdKey(page, page.locator('#wt-dpad button', { hasText: '⏎' }), async () => {
-		await expect
-			.poll(async () => (await screenText(page)).match(/0a/g)?.length ?? 0)
-			.toBeGreaterThanOrEqual(1)
+test.describe('PTY byte delivery', () => {
+	// Set up the byte reader in the PTY itself. Sending its command as the first
+	// browser input raced a WebKit socket error (run 46516044747): disconnect
+	// closed the pad and a fresh `synced` attachment did not reopen it.
+	test.use({
+		serveOptions: {
+			command: [
+				'bash',
+				'--norc',
+				'--noprofile',
+				'-c',
+				`stty -echo -icrnl && printf 'byte-ready\\n' || exit
+while IFS= read -rsn1 -d '' c || [ -n "$c" ]; do printf '%02x\\n' "'$c"; done`,
+			],
+		},
 	})
 
-	expect(await screenText(page)).not.toContain('0d')
-})
+	test.beforeEach(async ({ page }) => {
+		await expect(page.locator('#terminal .xterm-rows')).toContainText('byte-ready')
+	})
 
-test('holding → repeats the right-arrow sequence (300ms delay, 100ms interval)', async ({
-	page,
-}) => {
-	await startByteEcho(page)
-	await openDpad(page)
+	test('tap ↓ sends the down-arrow sequence', async ({ page }) => {
+		await openDpad(page)
 
-	// Hold until three repeats have echoed, then release (see holdKey):
-	// first send at ~300ms, then every ~100ms, observed while still held
-	await holdKey(page, page.locator('#wt-dpad button', { hasText: '→' }), async () => {
-		await expect
-			.poll(async () => (await screenText(page)).match(/1b5b43/g)?.length ?? 0)
-			.toBeGreaterThanOrEqual(3)
+		await page.locator('#wt-dpad button', { hasText: '↓' }).tap()
+
+		await expect.poll(() => screenText(page)).toContain('1b5b42')
+	})
+
+	test('holding ⏎ sends \\n (0a) and never \\r (0d)', async ({ page }) => {
+		await openDpad(page)
+
+		// Hold until the PTY reports the newline byte, then release (see holdKey).
+		await holdKey(page, page.locator('#wt-dpad button', { hasText: '⏎' }), async () => {
+			await expect
+				.poll(async () => (await screenText(page)).match(/0a/g)?.length ?? 0)
+				.toBeGreaterThanOrEqual(1)
+		})
+
+		expect(await screenText(page)).not.toContain('0d')
+	})
+
+	test('holding → repeats the right-arrow sequence (300ms delay, 100ms interval)', async ({
+		page,
+	}) => {
+		await openDpad(page)
+
+		// Hold until three repeats have echoed, then release (see holdKey):
+		// first send at ~300ms, then every ~100ms, observed while still held.
+		await holdKey(page, page.locator('#wt-dpad button', { hasText: '→' }), async () => {
+			await expect
+				.poll(async () => (await screenText(page)).match(/1b5b43/g)?.length ?? 0)
+				.toBeGreaterThanOrEqual(3)
+		})
 	})
 })
 
