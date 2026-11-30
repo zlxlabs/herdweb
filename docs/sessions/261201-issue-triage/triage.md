@@ -188,3 +188,8 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - 06:50 **#251（K2）合入 main 76fc7b41e7c840693ce00ff961cc986553756dcb**（门禁主审 major `drop-final-outside-waiting-state` 以基线同守卫反证 refuted）；**#254（K3）合入 main f78c03e5731e183fa2e7a1ddec1cb80053c8a828**（check 首跑 weak-network.spec:140 webkit flaky，新签名先登记 #225 后重跑 1 次通过）。#249 K1 复审 R249d 通过 → ready。
 - 流程摩擦：06:15 一次性对 5 张 PR update-branch，5 份 gate / quality 同时压在自托管 runner 上 → #255 两个子进程测试 10s/15s 超时、#256 三条 chromium flaky。改为一次只推进一张。ci-watch `--rerun --failed` 因 skipped 上游拒绝，改用 update-branch 触发整轮。
 - K5 合入后 webkit dpad 长按（dpad.spec:117/:133）仍复发 → 重开 **K8**（取证定位根因再修，禁等待/重试/page.clock），已派 codex-pi-sol。K2 合入后写 **K7b**（#246 + R251 P2 composer 迁移隔离），已派。
+- 07:20 **#255（K6）合入 main ef7936c3b552f9cd92ac0195ec97185da94629a3**（check 首跑 mouse-encoding:121 / sticky-ctrl:47 flaky，#225 同族，重跑 1 次过）。
+- K8 交付 PR #258（仅改 dpad.spec 夹具：PTY 端起字节回显，不再在首次 synced 后由浏览器发初始化 input）。**关键发现**：4 个失败 run 均在浏览器发出一次 input 后 101–118ms 断线（socket-error）→ 产品按策略关浮层。与 `src/client-entry.ts` `checkBufferedAmount`（发送后 100ms 快照 bufferedAmount>0 即断线，1163ed3 引入）吻合；同形见 mouse-encoding:121（页面 `Reconnecting…`）、sticky-ctrl:47/:87。→ 新开 **K9**（取证该检查是否误判，若是改为「持续积压」判据，禁止单纯加大阈值），已派 codex-pi-sol。这很可能是 #225 跨用例偶发的共性产品根因，也是真实手机弱网下的输入丢失。
+- K7b 交付 PR #259；R258、R259 原生 codex 终审已派。
+- R253c（K4 第 3 轮复审）仍阻断：2 条 P2（getSubscription reject 后开关静默禁用；退订在途时权限结果提示丢失）。#249（K1）update-branch 后门禁主审换审查员出 3 条：1 条成立（静默 accepted 日志正向路径无测试、bytes 字段丢失），2 条驳回（extractSessionKey = #238 M3 废弃装配）。两张续修均被 `RESUME-GATE-STREAK-STOP` 拦；K4 反馈加「全异步入口×结局矩阵」系统收口要求，K1 说明驳回理由，带 `--override-reason` 续派。
+- 流程摩擦：#255 的 ci-watch `--rerun --failed` 因 skipped 上游（release）拒绝，改原生 `gh run rerun --failed` 后挂 `--min-attempt 2` 盯守。
