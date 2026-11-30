@@ -6,22 +6,23 @@ import { createAttachmentGuard } from './terminal'
  * click even on dynamically created buttons (#19, 5af6dda). Leave touchend
  * uncancelled so the browser can transfer focus on Android (d40fa46).
  *
- * Consume the next click across the document: the touch action may have
- * opened an overlay at the same coordinates (e5a625d). A new input sequence
- * disarms the latch if the previous touch produced no click. No clock is used.
+ * Consume the next trusted click across the document: the touch action may
+ * have opened an overlay at the same coordinates (e5a625d). Scripted clicks
+ * (such as opening a file picker) leave the latch armed for the browser's
+ * compatibility click. A new input sequence disarms it without a clock.
  */
 let pendingTouchClick = false
 const suppressedClicks = new WeakSet<Event>()
 
 function consumeTouchClick(event: Event): void {
-	if (!pendingTouchClick) return
+	if (!event.isTrusted || !pendingTouchClick) return
 	pendingTouchClick = false
 	// Keep that event suppressed along its entire path, including outer overlays.
 	suppressedClicks.add(event)
 }
 
 function onPointerDown(event: PointerEvent): void {
-	if (event.pointerType === 'mouse') _resetTouchGuard()
+	if (event.pointerType !== 'touch') _resetTouchGuard()
 }
 
 export function onTap(element: HTMLElement, handler: (e: Event) => void): void {

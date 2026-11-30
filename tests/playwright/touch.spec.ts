@@ -173,6 +173,40 @@ test('guide button responds to touchend-only', async ({ page }) => {
 	await expect(overlay).toBeVisible()
 })
 
+test('one native tap on image upload calls the action and opens the file chooser once', async ({
+	page,
+}) => {
+	const upload = page.locator('button[data-herdweb-action="image-upload"]')
+	await expect(upload).toBeVisible()
+	await expect
+		.poll(() => page.evaluate(() => window.term?.getConnectionStatus().state))
+		.toBe('synced')
+	await upload.evaluate((button) => {
+		const input = document.querySelector('#wt-image-drop input[type="file"]')
+		if (!input) throw new Error('missing image upload input')
+		const events: string[] = []
+		const record = (name: string, event: Event) => {
+			events.push(`${name}:${event.isTrusted}`)
+			button.dataset.uploadEvents = events.join(',')
+		}
+		button.addEventListener('touchend', (event) => record('touchend', event), true)
+		button.addEventListener('click', (event) => record('button-click', event), true)
+		// The upload action calls input.click() synchronously, once per invocation.
+		input.addEventListener('click', (event) => record('file-click', event), true)
+	})
+
+	let chooserCount = 0
+	page.on('filechooser', () => {
+		chooserCount++
+	})
+	await Promise.all([page.waitForEvent('filechooser'), upload.tap()])
+	await expect(upload).toHaveAttribute('data-upload-events', /button-click:true/)
+	expect(await upload.getAttribute('data-upload-events')).toBe(
+		'touchend:true,file-click:false,button-click:true',
+	)
+	expect(chooserCount).toBe(1)
+})
+
 test('scroll buttons are not rendered by default', async ({ page }) => {
 	await expect(page.locator('#wt-scroll-buttons')).toHaveCount(0)
 })

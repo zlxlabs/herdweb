@@ -6,6 +6,13 @@ function touch(id: number, target: EventTarget): Touch {
 	return { identifier: id, target, clientX: 0, clientY: 0 } as unknown as Touch
 }
 
+// Happy DOM cannot produce native input. Mark only the browser click under test.
+function dispatchTrustedClick(target: HTMLElement): void {
+	const click = new MouseEvent('click', { bubbles: true })
+	Object.defineProperty(click, 'isTrusted', { value: true })
+	target.dispatchEvent(click)
+}
+
 function mockAttachmentTerm(
 	initial: string | null,
 ): XTerminal & { setAttachment(id: string | null): void } {
@@ -49,8 +56,27 @@ describe('onTap', () => {
 		const handler = vi.fn()
 		onTap(element, handler)
 		element.dispatchEvent(new TouchEvent('touchend'))
-		element.click()
+		dispatchTrustedClick(element)
 		expect(handler).toHaveBeenCalledOnce()
+	})
+
+	test('a scripted click runs normally without consuming the pending compatibility click', () => {
+		const source = document.createElement('button')
+		const target = document.createElement('button')
+		const scriptedClick = new MouseEvent('click', { bubbles: true })
+		Object.defineProperty(scriptedClick, 'isTrusted', { value: false })
+		const sourceHandler = vi.fn((event: Event) => {
+			if (event.type === 'touchend') target.dispatchEvent(scriptedClick)
+		})
+		const targetHandler = vi.fn()
+		document.body.append(source, target)
+		onTap(source, sourceHandler)
+		onTap(target, targetHandler)
+
+		source.dispatchEvent(new TouchEvent('touchend'))
+		expect(targetHandler).toHaveBeenCalledExactlyOnceWith(scriptedClick)
+		dispatchTrustedClick(source)
+		expect(sourceHandler).toHaveBeenCalledOnce()
 	})
 
 	test('touchend does not call preventDefault', () => {
@@ -70,9 +96,9 @@ describe('onTap', () => {
 
 		element.dispatchEvent(new TouchEvent('touchend'))
 		vi.advanceTimersByTime(450)
-		element.click()
+		dispatchTrustedClick(element)
 		expect(handler).toHaveBeenCalledOnce()
-		element.click()
+		dispatchTrustedClick(element)
 		expect(handler).toHaveBeenCalledTimes(2)
 	})
 
@@ -92,7 +118,7 @@ describe('onTap', () => {
 
 		a.dispatchEvent(new TouchEvent('touchend'))
 		vi.advanceTimersByTime(450)
-		b.click()
+		dispatchTrustedClick(b)
 
 		expect(handlerA).toHaveBeenCalledOnce()
 		expect(handlerB).not.toHaveBeenCalled()
@@ -105,24 +131,36 @@ describe('onTap', () => {
 		onTap(a, handler)
 		document.body.append(a)
 		a.dispatchEvent(new TouchEvent('touchend'))
-		document.body.click()
-		a.click()
+		dispatchTrustedClick(document.body)
+		dispatchTrustedClick(a)
 		expect(handler).toHaveBeenCalledTimes(2)
 	})
 
 	test.each([
-		new TouchEvent('touchstart', { bubbles: true }),
-		new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }),
-		new KeyboardEvent('keydown', { bubbles: true }),
-	])('a new $type clears a pending click that never arrived', (input) => {
+		['touchstart', new TouchEvent('touchstart', { bubbles: true })],
+		['mouse down', new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' })],
+		['pen down', new PointerEvent('pointerdown', { bubbles: true, pointerType: 'pen' })],
+		['keydown', new KeyboardEvent('keydown', { bubbles: true })],
+	])('a new %s clears a pending click that never arrived', (_inputName, input) => {
 		const a = document.createElement('button')
 		const handler = vi.fn()
 		onTap(a, handler)
 		document.body.append(a)
 		a.dispatchEvent(new TouchEvent('touchend'))
 		a.dispatchEvent(input)
-		a.click()
+		dispatchTrustedClick(a)
 		expect(handler).toHaveBeenCalledTimes(2)
+	})
+
+	test('touch pointerdown does not disarm the pending compatibility click', () => {
+		const button = document.createElement('button')
+		const handler = vi.fn()
+		document.body.append(button)
+		onTap(button, handler)
+		button.dispatchEvent(new TouchEvent('touchend'))
+		button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
+		dispatchTrustedClick(button)
+		expect(handler).toHaveBeenCalledOnce()
 	})
 })
 
