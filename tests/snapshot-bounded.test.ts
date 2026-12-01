@@ -17,6 +17,8 @@ import {
 } from '../src/session-protocol'
 
 const cols = 400
+// One printable byte survives the initial snapshot if the producer starts before attach.
+const inputReady = '>'
 const ready = '\x1b]0;SNAPSHOT_READY\x07'
 
 // A real PTY producer that changes foreground truecolor on every cell.
@@ -27,12 +29,14 @@ process.stdin.on('data', (input) => {
   if (input.toString() === 'f') {
     const dense = Array.from({ length: ${cols} }, (_, x) =>
       '\\x1b[38;2;' + (x % 256) + ';' + (255 - x % 256) + ';127m' + (x % 2 ? '"' : 'é')).join('');
+    process.stdout.write('\\r\\x1b[2K');
     ${fill}
     process.stdout.write(${JSON.stringify(ready)});
   } else {
     process.stdout.write(input.toString() === 'x' ? 'POST_SNAPSHOT' : 'POST_COMMIT');
   }
-});`
+});
+process.stdout.write(${JSON.stringify(inputReady)});`
 }
 
 async function reservePort(): Promise<number> {
@@ -142,6 +146,11 @@ async function withLateAttach(
 
 		const watcher = await connect('watcher')
 		expect(watcher.snapshot.historyTruncated).toBeUndefined()
+		// Early input can be echoed and wrap before the producer enables raw mode.
+		if (!watcher.snapshot.data.includes(inputReady)) {
+			const { message } = await watcher.client.read('output')
+			expect(message.data).toBe(inputReady)
+		}
 		watcher.ack()
 		await watcher.client.read('attach-committed')
 		const input = (data: string) =>
