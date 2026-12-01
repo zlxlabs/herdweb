@@ -154,12 +154,23 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 | K4 | #253 | 2 | Codex 终审 | 实现：P2 状态失真（契约阻断） | 退订半状态重开即显示 Subscribed / 浏览器订阅已失效时无法恢复 | resume：浏览器先退订、服务端后删，残留由推送 410 自愈 |
 | K7a | #256 | 2 | Codex 终审 | 实现：P2 核心路径（阻断） | 可恢复拒绝后旧 socket 未关即 scheduleReconnect → 新连接重复 attach、已恢复连接被定时器再断开 | resume：拒绝走与 close 相同的生命周期 |
 | K1 | #249 | 2 | Codex 终审（R249c，原生重审成功） | 实现：P2 已发布契约回归（阻断） | v1 缺省会话与显式 default 拆成两队，done 重复外发、asking 释放延迟 | resume：队列键保留 v1 缺省≡default；附日志保留 stack |
+| K4 | #253 | 3 | Codex 复审（R253b） | 实现：P2 竞态（阻断） | 迟到 DELETE 响应覆盖重新订阅后的状态 | resume：开关操作所有权（toggleBusy/toggleVersion） |
+| K4 | #253 | 4 | Codex 复审（R253c） | 实现：P2 静默禁用 + 提示丢失 | getSubscription reject 后开关永久禁用；退订在途权限结果被吞 | resume（带 streak override）：两点修复 + 全入口×结局矩阵 |
+| K4 | #253 | 5 | Codex 复审（R253d） | 设计：多写者竞态未收敛 | 迟到次要回调覆盖失败终态；SW 晚激活不能恢复；回滚 false 误显已订阅 | `resume_round_limit` → 主脑诊断，新卡 K4b 定单写者所有权规则；R253e 通过（P3 另开 #261） |
+| K1 | #249 | 3 | 门禁主审（update-branch 后换审查员） | 测试：正向路径无锁 | 静默 accepted 日志迁到 service 后无正向测试（另 2 条 extractSessionKey 判驳） | resume（带 streak override）：补真实 service 正向测试 + 变异红验 |
+| K2 | #251 | 门禁 | 门禁主审 | 误报 | drop-final-outside-waiting-state：基线 onFinal 首行同守卫 | gate_disposition refuted + rerun-gate |
+| K4 | #253 | 门禁 | 门禁主审 | 误报 | 删除 notify.spec:106 终端可见断言：与 :50 waitForSelector 重复，#238 M5 伪测试清理 | gate_disposition refuted |
+| K9 | #260 | 门禁 | 门禁主审 | 误报 | stale timer：checkBufferedAmount 首行即清句柄 | gate_disposition refuted |
+| K7b | #259 | 1 | Codex 终审（R259） | 实现：P2 隔离不完整 | 缺目标时触摸禁用麦克风仍启动 ASR + getUserMedia | resume：入口检查禁用；R259b 通过 |
+| K9 | #260 | 1 | Codex 终审（R260） | 实现：P2 判据漏洞 | 发送前观测到的排空被新 send 覆盖水位后仍计作停滞（WebKit 复现误断线） | resume：区间内 drained 标记保留至采样；R260b 通过 |
+| K3/K6/K8/K7a/#224 | #254 #255 #258 #256 #224 | CI | check 红 | 机械：测试（flaky，#225 同族） | weak-network:140、mouse-encoding:121、sticky-ctrl:47/:87、agent-keys:99（chromium）、combo-encoding:43 | 各重跑 1 次（#224 改为等 K9 合入后更新分支） |
 
 ## 7. 待用户批准
 
 本仓手工部署，合并不触发部署；生产部署不在本批范围。
 
 - （已撤回）R249 改派 grok-pi 作正式终审——盯守纠偏：终审只认原生 `--executor codex`。
+- 无新增待批事项。生产部署（手工）由用户决定是否在本批合入后进行。
 
 ## 8. 进度
 
@@ -198,3 +209,24 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 - K7b PR #259：R259 阻断 P2（缺目标时触摸禁用麦克风仍启动 ASR + getUserMedia）→ 续修 017121d → R259b 复审在途。
 - **K4 不收敛**：R253d 第 4 轮再出 3 条 P2（迟到次要回调覆盖失败终态；SW 晚激活不能恢复开关；回滚 false 误显示已订阅）；`resume_round_limit` 拒续。主脑诊断根因 = 开关/主状态多写者竞态，写新卡 **K4b**（单写者所有权规则：只有开关操作终态与 refreshToggle 可写；失败终态粘性；SW active 为新事实触发刷新；unsubscribe false = 已停用按实读），在原分支快进续作。K4 整卡累计 793 行超 500 硬限——补测试为主，判可接受，记偏差。
 - 流程摩擦：新卡在既有 PR 分支续作时 `Depends-On: 253` 被 `depends-on-not-in-base` 拒（未合 PR 不能作依赖），改填「无」并在目标里写明分支续作方式。
+- 09:30 **#253（K4b）合入 main 76d8886e0c78c64fe45685773e6624b3445868bb**；**#259（K7b）合入 main 9e4dfa2b9bb6881da21d0d88a18c59198c7c0351**；**#260（K9）合入 main 2599d654810c123a4bd804a2a55138b3cf095323**。#224（11-16 遗留）漏合，K9 合入后更新分支重跑中。已带证据关闭 #228 #229 #230 #231 #232 #233 #235 #236 #237 #238 #239–#246 #248。
+
+## 9. 流程摩擦记录
+
+1. **并行 update-branch 压垮自托管 runner**（06:15）：一次对 5 张 PR update-branch，gate / quality 同时跑 → 子进程测试 10s/15s 超时、chromium flaky。改为一次只推进一张后无复发。教训：合并队列串行推进，update-branch 也算负载。
+2. **ci-watch `--rerun --failed` 遇 skipped 上游拒绝**（#255、#224 等）：`release` / `gate / advisor` 被 skip 时工具拒绝；改原生 `gh run rerun --failed` + `ci-watch --min-attempt` 盯守，hook 会提醒但可行。
+3. **原生 codex 内容安全过滤**（R249 两次）：误降到 grok-pi 作终审，被盯守纠偏；改为原生 codex「只读代码 + 纯单测 + 先写报告骨架」后成功。教训：终审降级只能排队或换原生 codex 执行档，不能换家族。
+4. **resume 落到非指定执行器**：K4 续修 1 轮未带 `--executor`，被容量调度到 cursor-pi；之后所有 resume 显式 `--executor codex-pi-sol`。另：resume 必须指向叶子派发 id（`resume_non_leaf`）。
+5. **`timeout` 包 dry-run 被提前杀**：dry-run 本身 2 分钟以上，`timeout 110` 两次误杀 K1/K4 续修，白等一轮。教训：dry-run 不加 timeout，直接后台跑。
+6. **卡面基线 SHA 本地未 fetch**：K7b 引用刚合入的 main SHA，本地未 fetch → `invalid_base_commit`。写卡前先 `git fetch origin main`。
+7. **未合 PR 不能作 Depends-On**：K4b 在既有 PR 分支续作，`Depends-On: 253` 被 `depends-on-not-in-base` 拒；改「无」并在目标写明分支续作方式。
+8. **RESUME-GATE-STREAK-STOP / resume_round_limit**：K1、K4 门禁/复审连续出新 finding 触发 streak 闸。K1 新 finding 2/3 为误报 → override 合理；K4 是真不收敛（5 轮），应更早由主脑定所有权规则，而非逐轮补丁——本批最大浪费点。
+9. **门禁主审换审查员后翻出旧代码**：update-branch 会重跑 primary，不同审查员对同一 diff 给出新 finding（K1 extractSessionKey、K4 notify.spec:106）。3 次误报均用 gate_disposition 驳回；counterevidence 的 `command` 必须是 PR head 上的 `git grep -n -F -e <无空白字面量>`，JSON 用 `json.dumps` 生成。
+10. **#224 漏合**：计划写「K0 合并后更新分支即合」，K0 随 K5 合流后没回头处理，直到收尾清点 open PR 才发现。教训：互锁裁决改变合并路径时，同步改所有挂靠它的待办。
+11. **K8 撤销判断错误**：02:05 判「K8 目标已在主干」撤卡，K5 合入后 dpad 签名仍复发，07:00 重开。重开的 K8 顺藤摸瓜找到 K9 的产品根因（100ms 单次快照误断线）——撤卡前应先确认签名在新主干上消失。
+
+## 10. 收尾结论
+
+- 本批 11 张实现卡（K0–K9，含 K4b）全部合入 main；10 个 PR + #224 待合。
+- **最有价值的发现**：#225 的跨用例偶发失败共性根因是产品缺陷——`src/client-entry.ts` 发送后 100ms 快照 `bufferedAmount>0` 即判断线（1163ed3 引入），手机弱网/设备忙时会真实丢输入。K9 以受控 WebKit 网络进程暂停实验证实并修复。
+- 仍开：#225（等 K9 后 CI 观察期）、#217（R7：本批后无复发则以「当前未复现」关）、#257（P3 check-exposure 探测）、#261（P3 通知面板 SW 超时边界）。
