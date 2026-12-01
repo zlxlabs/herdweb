@@ -40,13 +40,15 @@ export async function handleNotificationClick(
 	event?: NotifyEvent | null,
 ): Promise<void> {
 	const matched = await clients.matchAll({ type: 'window', includeUncontrolled: true })
-	if (matched.length > 0) {
-		const first = matched[0]
-		if (first) {
-			if (event?.v === 2)
-				first.postMessage({ type: NOTIFY_TARGET_MESSAGE_TYPE, targetId: event.targetId })
-			await first.focus()
-		}
+	const scopePrefix = scope.endsWith('/') ? scope : `${scope}/`
+	// A bare scope covers the app document, not sibling paths sharing its prefix.
+	const first = matched.find(
+		({ url }) => url.startsWith(scopePrefix) || url.split(/[?#]/, 1)[0] === scope,
+	)
+	if (first) {
+		if (event?.v === 2)
+			first.postMessage({ type: NOTIFY_TARGET_MESSAGE_TYPE, targetId: event.targetId })
+		await first.focus()
 		return
 	}
 	await clients.openWindow(event?.v === 2 ? buildNotifyTargetUrl(scope, event.targetId) : scope)

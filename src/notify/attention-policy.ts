@@ -11,10 +11,6 @@ export type OutboundDecision =
 	| { action: 'coalesce'; reason: 'done-coalesced' }
 	| { action: 'defer'; reason: 'user-present' }
 
-export function coalesceSessionKey(event: NotifyEvent): string {
-	return event.session ?? 'default'
-}
-
 /**
  * True when the event carries a `likely-present` signal that is still fresh:
  * no `presenceAt`, at most PRESENCE_FRESH_MS old, or a future timestamp.

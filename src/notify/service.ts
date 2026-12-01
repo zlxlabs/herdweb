@@ -3,7 +3,6 @@ import type { NotifyChannel } from '../types'
 import {
 	DONE_COALESCE_MS,
 	PRESENCE_DEFER_MS,
-	coalesceSessionKey,
 	decideOutbound,
 	isFreshLikelyPresent,
 } from './attention-policy'
@@ -11,10 +10,12 @@ import { sendNotifyChannels } from './channels'
 import { type NotifyDecisionReason, logNotifyDecision } from './decision-log'
 import {
 	type NotifyEvent,
+	NotifyEventError,
 	isRecord,
 	targetIdForNotifyEvent,
 	validateNotifyEventForMode,
 } from './events'
+import { coalesceSessionKey, dedupEventKey, lastEventIdentityKey } from './identity'
 import {
 	type PushSubscriptionRecord,
 	STALE_SUBSCRIPTION_MS,
@@ -124,11 +125,17 @@ export type NotifyDispatchResult =
 	| { readonly outcome: 'deferred'; readonly reason: 'user-present' }
 	/** Coalesced for 600s with trailing done event; see Push notifications delivery contract in docs/configuration.md */
 	| { readonly outcome: 'coalesced'; readonly reason: 'done-coalesced' }
-	/** Dropped as duplicate against recent history; see Push notifications delivery contract in docs/configuration.md */
+	/** Dropped as duplicate against recent accepted events in memory. */
 	| { readonly outcome: 'duplicate'; readonly reason: 'duplicate' }
 
+export type NotifyEventResult =
+	| NotifyDispatchResult
+	| { readonly outcome: 'invalid'; readonly reason: string }
+	| { readonly outcome: 'persistence-failed'; readonly reason: string }
+
 export interface NotifyService {
-	dispatchEvent(event: NotifyEvent): NotifyDispatchResult
+	dispatchEvent(event: NotifyEvent): NotifyEventResult
+	emit(event: NotifyEvent): void
 	awaitInFlight(timeoutMs: number): Promise<void>
 	flushDeferredPresence(): void
 	lastEventAt(targetId: string, session?: string): number | undefined
@@ -261,11 +268,6 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 			}
 		}
 		mergeSubscriptionDeltas(deps.stateDir, deltas)
-	}
-
-	function recordLastEvent(event: NotifyEvent): void {
-		const targetId = targetIdForNotifyEvent(event)
-		lastByIdentity.set(`${targetId}\u0000${event.session ?? ''}`, event.ts)
 	}
 
 	function pruneStaleSubscriptions(): void {
@@ -401,27 +403,44 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 		}
 	}
 
-	return {
-		dispatchEvent(event: NotifyEvent): NotifyDispatchResult {
-			validateNotifyEventForMode(event, targetMode, targetIds)
-			const normalized = normalizeEvent(event)
-			const dedupKey = `${targetIdForNotifyEvent(normalized)}\u0000${normalized.id}`
+	function commitEvent(event: NotifyEvent): NotifyEventResult | undefined {
+		if (event.kind === 'test') return undefined
+		const key = dedupEventKey(event)
+		if (dedup.has(key)) {
+			logNotifyDecision({
+				outcome: 'duplicate',
+				kind: event.kind,
+				id: event.id,
+				reason: 'duplicate',
+			})
+			return { outcome: 'duplicate', reason: 'duplicate' }
+		}
+		try {
+			appendEventLine(deps.stateDir, event, deps.historyLimit)
+		} catch (error) {
+			if (!isRecord(error) || typeof error.code !== 'string') throw error
+			return { outcome: 'persistence-failed', reason: error.code }
+		}
+		dedup.add(key)
+		return undefined
+	}
 
-			if (normalized.kind !== 'test') {
-				if (dedup.has(dedupKey)) {
-					logNotifyDecision({
-						outcome: 'duplicate',
-						kind: normalized.kind,
-						id: normalized.id,
-						reason: 'duplicate',
-					})
-					return { outcome: 'duplicate', reason: 'duplicate' }
-				}
-				dedup.add(dedupKey)
-				appendEventLine(deps.stateDir, normalized, deps.historyLimit)
+	const service: NotifyService = {
+		dispatchEvent(event: NotifyEvent): NotifyEventResult {
+			try {
+				validateNotifyEventForMode(event, targetMode, targetIds)
+			} catch (error) {
+				if (!(error instanceof NotifyEventError)) throw error
+				return { outcome: 'invalid', reason: error.message }
 			}
+			const normalized = normalizeEvent(event)
+			const blocked = commitEvent(normalized)
+			if (blocked !== undefined) return blocked
 
-			recordLastEvent(normalized)
+			lastByIdentity.set(
+				lastEventIdentityKey(targetIdForNotifyEvent(normalized), normalized.session),
+				normalized.ts,
+			)
 			// Only an explicit absence signal (likely-away / unknown / stale
 			// presenceAt) or away mode releases the session's deferred event;
 			// a missing presence field means the producer made no inference and
@@ -458,6 +477,23 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 			return { outcome: 'dispatched', reason: null }
 		},
 
+		emit(event: NotifyEvent): void {
+			let reason: string
+			try {
+				const result = service.dispatchEvent(event)
+				if (result.outcome !== 'invalid' && result.outcome !== 'persistence-failed') {
+					if (event.kind === 'silence' && result.outcome !== 'duplicate') logAcceptedDecision(event)
+					return
+				}
+				reason = result.reason
+			} catch (error) {
+				reason = error instanceof Error ? (error.stack ?? error.message) : String(error)
+			}
+			console.error(
+				`herdweb: notify-emit-failed ${JSON.stringify({ kind: event.kind, targetId: targetIdForNotifyEvent(event), id: event.id, reason })}`,
+			)
+		},
+
 		async awaitInFlight(timeoutMs: number): Promise<void> {
 			flushAllDeferredPresence()
 			flushAllCoalesced()
@@ -481,7 +517,7 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 		},
 
 		lastEventAt(targetId: string, session?: string): number | undefined {
-			return lastByIdentity.get(`${targetId}\u0000${session ?? ''}`)
+			return lastByIdentity.get(lastEventIdentityKey(targetId, session))
 		},
 
 		flushDeferredPresence(): void {
@@ -497,6 +533,7 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 			}
 		},
 	}
+	return service
 }
 
 /** Drain hook for serve shutdown — card 2 inserts last-session / health here. */

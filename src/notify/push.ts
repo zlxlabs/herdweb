@@ -78,8 +78,4 @@ export function writeSubscriptions(stateDir: string, records: PushSubscriptionRe
 	writeJsonFileAtomic(path, records, 0o644)
 }
 
-export function subscriptionsPath(stateDir: string): string {
-	return join(stateDir, SUBSCRIPTIONS_FILE)
-}
-
 export const STALE_SUBSCRIPTION_MS = 90 * 24 * 60 * 60 * 1000

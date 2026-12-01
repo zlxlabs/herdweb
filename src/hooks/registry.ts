@@ -1,10 +1,10 @@
-import type { ButtonAction, HerdwebConfig, XTerminal } from '../types'
+import type { ButtonAction, ClientConfig, XTerminal } from '../types'
 
 export type SendSource = 'toolbar' | 'drawer' | 'floating-buttons' | 'dpad' | 'mobile-init'
 
 export interface BeforeSendDataContext {
 	readonly term: XTerminal
-	readonly config: HerdwebConfig
+	readonly config: ClientConfig
 	readonly source: SendSource
 	readonly actionType: ButtonAction['type']
 	readonly kbWasOpen: boolean
@@ -18,7 +18,7 @@ interface BeforeSendDataResult {
 
 export interface AfterSendDataContext {
 	readonly term: XTerminal
-	readonly config: HerdwebConfig
+	readonly config: ClientConfig
 	readonly source: SendSource
 	readonly actionType: ButtonAction['type']
 	readonly kbWasOpen: boolean
@@ -27,19 +27,19 @@ export interface AfterSendDataContext {
 
 export interface OverlayInitContext {
 	readonly term: XTerminal
-	readonly config: HerdwebConfig
+	readonly config: ClientConfig
 	readonly mobile: boolean
 }
 
 export interface ToolbarCreatedContext {
 	readonly term: XTerminal
-	readonly config: HerdwebConfig
+	readonly config: ClientConfig
 	readonly toolbar: HTMLDivElement
 }
 
 export interface DrawerCreatedContext {
 	readonly term: XTerminal
-	readonly config: HerdwebConfig
+	readonly config: ClientConfig
 	readonly drawer: HTMLDivElement
 	readonly backdrop: HTMLDivElement
 }
