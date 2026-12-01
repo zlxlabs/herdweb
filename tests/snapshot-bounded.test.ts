@@ -17,24 +17,23 @@ import {
 } from '../src/session-protocol'
 
 const cols = 400
-const rows = 24
 const ready = '\x1b]0;SNAPSHOT_READY\x07'
 
-// A real PTY producer: fill 5,000 history rows, with the latest 96 history
-// rows and the viewport changing foreground truecolor on every cell.
-const producer = `
+// A real PTY producer that changes foreground truecolor on every cell.
+function ptyProducer(fill: string) {
+	return `
 process.stdin.setRawMode(true);
 process.stdin.on('data', (input) => {
   if (input.toString() === 'f') {
     const dense = Array.from({ length: ${cols} }, (_, x) =>
       '\\x1b[38;2;' + (x % 256) + ';' + (255 - x % 256) + ';127m' + (x % 2 ? '"' : 'é')).join('');
-    const history = 'OLDER_HISTORY\\n'.repeat(4904) + (dense + '\\n').repeat(96);
-    process.stdout.write(history + (dense + '\\n').repeat(${rows - 1}) + dense +
-      '\\x1b[24;1H\\x1b[0m\\x1b[2KSCREEN_READY\\x1b[4;11H\\x1b[?1h\\x1b[?1000h\\x1b[?1006h' + ${JSON.stringify(ready)});
+    ${fill}
+    process.stdout.write(${JSON.stringify(ready)});
   } else {
     process.stdout.write(input.toString() === 'x' ? 'POST_SNAPSHOT' : 'POST_COMMIT');
   }
 });`
+}
 
 async function reservePort(): Promise<number> {
 	const server = createServer().listen(0, '127.0.0.1')
@@ -75,7 +74,33 @@ function openClient(port: number) {
 	}
 }
 
-test('real late attach bounds the wire snapshot and preserves the screen and output boundary', async () => {
+async function attach(client: ReturnType<typeof openClient>, requestId: string, rows: number) {
+	await client.read('server-ready')
+	client.send({ type: 'attach-target', targetId: 'default', requestId, cols, rows })
+	const { raw, message: snapshot } = await client.read('snapshot')
+	return {
+		client,
+		raw,
+		snapshot,
+		ack: () =>
+			client.send({
+				type: 'snapshot-applied',
+				requestId,
+				attachmentId: snapshot.attachmentId,
+			}),
+	}
+}
+
+async function withLateAttach(
+	rows: number,
+	producer: string,
+	check: (fixture: {
+		late: Awaited<ReturnType<typeof attach>>
+		input: (data: string) => void
+		watermark: number
+		terminal: InstanceType<typeof XtermHeadless.Terminal>
+	}) => Promise<void>,
+) {
 	const port = await reservePort()
 	const dir = mkdtempSync(join(tmpdir(), 'herdweb-bounded-snapshot-'))
 	const config = join(dir, 'herdweb.config.ts')
@@ -109,26 +134,13 @@ test('real late attach bounds the wire snapshot and preserves the screen and out
 		lines.close()
 		if (!listening) throw new Error('Serve exited without announcing readiness')
 
-		async function attach(requestId: string) {
+		function connect(requestId: string) {
 			const client = openClient(port)
 			clients.push(client.ws)
-			await client.read('server-ready')
-			client.send({ type: 'attach-target', targetId: 'default', requestId, cols, rows })
-			const { raw, message: snapshot } = await client.read('snapshot')
-			return {
-				client,
-				raw,
-				snapshot,
-				ack: () =>
-					client.send({
-						type: 'snapshot-applied',
-						requestId,
-						attachmentId: snapshot.attachmentId,
-					}),
-			}
+			return attach(client, requestId, rows)
 		}
 
-		const watcher = await attach('watcher')
+		const watcher = await connect('watcher')
 		expect(watcher.snapshot.historyTruncated).toBeUndefined()
 		watcher.ack()
 		await watcher.client.read('attach-committed')
@@ -143,12 +155,33 @@ test('real late attach bounds the wire snapshot and preserves the screen and out
 			watermark = message.seq
 		}
 
-		const late = await attach('late')
+		const late = await connect('late')
+		await new Promise<void>((resolve) => terminal.write(late.snapshot.data, resolve))
+		await check({ late, input, watermark, terminal })
+	} finally {
+		terminal.dispose()
+		for (const ws of clients) ws.terminate()
+		if (proc && proc.exitCode === null && proc.signalCode === null) {
+			const exit = once(proc, 'exit')
+			proc.kill('SIGINT')
+			await exit
+		}
+		rmSync(dir, { recursive: true, force: true })
+	}
+}
+
+test('real late attach bounds the wire snapshot and preserves the screen and output boundary', async () => {
+	const rows = 24
+	// Fill 5,000 history rows, with the latest 96 dense enough to exceed the send limit.
+	const producer = ptyProducer(`
+    const history = 'OLDER_HISTORY\\n'.repeat(4904) + (dense + '\\n').repeat(96);
+    process.stdout.write(history + (dense + '\\n').repeat(${rows - 1}) + dense +
+      '\\x1b[24;1H\\x1b[0m\\x1b[2KSCREEN_READY\\x1b[4;11H\\x1b[?1h\\x1b[?1000h\\x1b[?1006h');`)
+	await withLateAttach(rows, producer, async ({ late, input, watermark, terminal }) => {
 		expect(late.raw.byteLength).toBeLessThanOrEqual(512 * 1024)
 		expect(late.snapshot.historyTruncated).toBe(true)
 		expect(late.snapshot.data).not.toContain('OLDER_HISTORY')
 		expect(late.snapshot.outputWatermark).toBe(watermark)
-		await new Promise<void>((resolve) => terminal.write(late.snapshot.data, resolve))
 		const screen = terminal.buffer.active
 		expect(screen.baseY).toBeGreaterThan(0)
 		expect(screen.baseY).toBe(5000 - (late.snapshot.linesOmitted ?? 0))
@@ -174,16 +207,39 @@ test('real late attach bounds the wire snapshot and preserves the screen and out
 			seq: watermark + 2,
 			data: 'POST_COMMIT',
 		})
-	} finally {
-		terminal.dispose()
-		for (const ws of clients) ws.terminate()
-		if (proc && proc.exitCode === null && proc.signalCode === null) {
-			const exit = once(proc, 'exit')
-			proc.kill('SIGINT')
-			await exit
+	})
+}, 90_000)
+
+test('real zero-history attach preserves trailing background-only rows and the cursor', async () => {
+	const rows = 55
+	const producer = ptyProducer(`
+    // Two history rows plus 52 dense screen rows leave no room for any history.
+    const stripe = '\\x1b[42m\\x1b[2K';
+    process.stdout.write((dense + '\\n').repeat(${rows - 1}) + stripe +
+      ('\\n' + stripe).repeat(2) + '\\x1b[0m\\x1b[4;11H');`)
+	await withLateAttach(rows, producer, async ({ late, watermark, terminal }) => {
+		expect(late.raw.byteLength).toBeLessThanOrEqual(512 * 1024)
+		expect(late.snapshot).toMatchObject({
+			historyTruncated: true,
+			linesOmitted: 2,
+			outputWatermark: watermark,
+		})
+		const screen = terminal.buffer.active
+		expect(screen.baseY).toBe(0)
+		expect([screen.cursorX, screen.cursorY]).toEqual([10, 3])
+		late.ack()
+		expect((await late.client.read('attach-committed')).message).toMatchObject({
+			requestId: 'late',
+			attachmentId: late.snapshot.attachmentId,
+			targetId: 'default',
+		})
+		for (let y = rows - 3; y < rows; y++) {
+			const line = screen.getLine(y)
+			expect(line?.translateToString(true)).toBe('')
+			const backgrounds = Array.from({ length: cols }, (_, x) => line?.getCell(x)?.getBgColor())
+			expect([...new Set(backgrounds)], `screen row ${y + 1}`).toEqual([2])
 		}
-		rmSync(dir, { recursive: true, force: true })
-	}
+	})
 }, 90_000)
 
 test('an oversized screen-only frame on an empty socket is sent and logged', () => {

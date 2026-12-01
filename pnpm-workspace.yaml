@@ -5,3 +5,5 @@ allowBuilds:
   "@biomejs/biome": true
   esbuild: true
   node-pty: true
+patchedDependencies:
+  '@xterm/addon-serialize@0.14.0': patches/@xterm__addon-serialize@0.14.0.patch
