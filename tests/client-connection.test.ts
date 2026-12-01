@@ -913,7 +913,7 @@ describe('client connection state machine', () => {
 			historyTruncated: true,
 			linesOmitted: 4200,
 		})
-		const notice = document.querySelector<HTMLElement>('[role="status"]')
+		const notice = document.querySelector<HTMLElement>('[role="status"][aria-atomic="true"]')
 		expect(notice?.textContent).toBe('This attachment omitted 4200 older history lines.')
 		expect(notice?.parentElement).toBe(document.body)
 		expect(terminal.writes.slice(writesBefore)).toEqual(['<reset>', 'visible screen'])

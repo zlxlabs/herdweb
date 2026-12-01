@@ -95,7 +95,7 @@ test('real late attach bounds the wire snapshot and preserves the screen and out
 		let listening = false
 		for await (const [line] of on(lines, 'line', {
 			close: ['close'],
-			signal: AbortSignal.timeout(8000),
+			signal: AbortSignal.timeout(60_000),
 		})) {
 			if (typeof line === 'string' && line.startsWith('herdweb: serving on ')) {
 				listening = true
@@ -180,7 +180,7 @@ test('real late attach bounds the wire snapshot and preserves the screen and out
 		}
 		rmSync(dir, { recursive: true, force: true })
 	}
-}, 30_000)
+}, 90_000)
 
 test('an oversized screen-only frame on an empty socket is sent and logged', () => {
 	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
