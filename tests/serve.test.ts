@@ -73,13 +73,24 @@ describe('websocket outbound backlog', () => {
 		const slowRaw = createFakeRaw(limit - Buffer.byteLength(payload, 'utf8') + 1)
 		const healthyRaw = createFakeRaw()
 
-		createSessionClient(slowRaw as unknown as WebSocket).send(message)
-		createSessionClient(healthyRaw as unknown as WebSocket).send(message)
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			createSessionClient(slowRaw as unknown as WebSocket).send(message, 'fan-out')
+			createSessionClient(healthyRaw as unknown as WebSocket).send(message, 'fan-out')
 
-		expect(slowRaw.send).not.toHaveBeenCalled()
-		expect(slowRaw.close).toHaveBeenCalledWith(1013, 'slow-client')
-		expect(healthyRaw.send).toHaveBeenCalledWith(payload)
-		expect(healthyRaw.close).not.toHaveBeenCalled()
+			expect(slowRaw.send).not.toHaveBeenCalled()
+			expect(slowRaw.close).toHaveBeenCalledWith(1013, 'slow-client')
+			expect(healthyRaw.send).toHaveBeenCalledWith(payload)
+			expect(healthyRaw.close).not.toHaveBeenCalled()
+			expect(warn).toHaveBeenCalledExactlyOnceWith('herdweb: slow-client', {
+				frameType: 'error',
+				frameBytes: Buffer.byteLength(payload, 'utf8'),
+				bufferedBytes: slowRaw.bufferedAmount,
+				target: 'fan-out',
+			})
+		} finally {
+			warn.mockRestore()
+		}
 	})
 })
 

@@ -898,6 +898,29 @@ describe('client connection state machine', () => {
 		expect(harness.sockets).toHaveLength(socketCount + 1)
 	})
 
+	test('shows omitted snapshot history outside the terminal even without reconnect UI', async () => {
+		const socket = await freshAttempt()
+		const started = openWithAttach(socket)
+		const terminal = harness.terminal
+		if (!terminal) throw new Error('missing terminal')
+		const writesBefore = terminal.writes.length
+		receive(socket, {
+			type: 'snapshot',
+			attachmentId: started.attachmentId,
+			data: 'visible screen',
+			sessionId: 'truncated-session',
+			outputWatermark: 0,
+			historyTruncated: true,
+			linesOmitted: 4200,
+		})
+		const notice = document.querySelector<HTMLElement>('[role="status"]')
+		expect(notice?.textContent).toBe('This attachment omitted 4200 older history lines.')
+		expect(notice?.parentElement).toBe(document.body)
+		expect(terminal.writes.slice(writesBefore)).toEqual(['<reset>', 'visible screen'])
+		await vi.advanceTimersByTimeAsync(2500)
+		expect(notice?.isConnected).toBe(false)
+	})
+
 	test.each([
 		[3, ['four', 'five']],
 		[5, []],
