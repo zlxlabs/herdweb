@@ -39,6 +39,7 @@ class FakeSocket extends EventTarget {
 	readonly sent: string[] = []
 	readonly received: string[] = []
 	bufferedAmount = 0
+	queueSends = false
 	readyState = FakeSocket.CONNECTING
 
 	constructor() {
@@ -48,6 +49,7 @@ class FakeSocket extends EventTarget {
 
 	send(payload: string): void {
 		this.sent.push(payload)
+		if (this.queueSends) this.bufferedAmount += new TextEncoder().encode(payload).byteLength
 	}
 	close(): void {
 		if (this.readyState === FakeSocket.CLOSED) return
@@ -1232,19 +1234,54 @@ describe('client connection state machine', () => {
 		expect(attach).toMatchObject({ type: 'attach-target', cols: 131, rows: 41 })
 	})
 
-	test('buffered input detects a persistently stuck OPEN socket after settling', async () => {
+	test('a single input that drains after the first sample stays synced', async () => {
 		const socket = await freshSynced()
-		socket.bufferedAmount = 1
-		const sentBefore = socket.sent.length
-		window.term?.input('transient-buffer', true)
-		expect(socket.sent).toHaveLength(sentBefore + 1)
-		socket.bufferedAmount = 1
-		window.term?.input('buffered-must-drop', true)
-		expect(socket.sent).toHaveLength(sentBefore + 2)
+		socket.queueSends = true
+		window.term?.input('one', true)
+		expect(parseSent(socket).at(-1)).toMatchObject({ type: 'input', data: 'one' })
 		await vi.advanceTimersByTimeAsync(100)
+		expect(socket.bufferedAmount).toBeGreaterThan(0)
+		expect(getStatus()).toMatchObject({ state: 'synced', lastFailureReason: null })
+		await vi.advanceTimersByTimeAsync(40)
+		socket.bufferedAmount = 0
+		await vi.advanceTimersByTimeAsync(60)
+		expect(socket.readyState).toBe(FakeSocket.OPEN)
+		expect(getStatus()).toMatchObject({ state: 'synced', lastFailureReason: null })
+	})
+
+	test('buffered input detects a stuck OPEN socket despite new sends', async () => {
+		const socket = await freshSynced()
+		socket.queueSends = true
+		expect(window.term?.sendInputAction('first-action', 'a')).toBe(true)
+		expect(parseSent(socket).at(-1)).toMatchObject({ type: 'input-action', id: 'first-action' })
+		const firstAmount = socket.bufferedAmount
+		await vi.advanceTimersByTimeAsync(150)
+		expect(getStatus().state).toBe('synced')
+		window.term?.input('grows-backlog', true)
+		expect(parseSent(socket).at(-1)).toMatchObject({ type: 'input', data: 'grows-backlog' })
+		expect(socket.bufferedAmount).toBeGreaterThan(firstAmount)
+		await vi.advanceTimersByTimeAsync(50)
 		expect(socket.readyState).toBe(FakeSocket.CLOSED)
 		expect(getStatus().state).toBe('reconnecting')
 		expect(getStatus().lastFailureReason).toBe('socket-error')
+	})
+
+	test('observed drain breaks the stall streak even when new input refills the buffer', async () => {
+		const socket = await freshSynced()
+		socket.queueSends = true
+		window.term?.input('one', true)
+		const firstAmount = socket.bufferedAmount
+		await vi.advanceTimersByTimeAsync(150)
+		socket.bufferedAmount = firstAmount - 1
+		window.term?.input('two', true)
+		expect(socket.bufferedAmount).toBeGreaterThan(firstAmount)
+		await vi.advanceTimersByTimeAsync(50)
+		expect(getStatus().state).toBe('synced')
+		// The next timer sample also sees progress without the buffer reaching zero.
+		socket.bufferedAmount = firstAmount
+		await vi.advanceTimersByTimeAsync(100)
+		expect(socket.readyState).toBe(FakeSocket.OPEN)
+		expect(getStatus()).toMatchObject({ state: 'synced', lastFailureReason: null })
 	})
 
 	test('normal input with a transient buffer remains sendable', async () => {
@@ -1286,7 +1323,7 @@ describe('client connection state machine', () => {
 			sessionId: 'resumed-session',
 			outputWatermark: 0,
 		})
-		await vi.advanceTimersByTimeAsync(100)
+		await vi.advanceTimersByTimeAsync(200)
 		expect(newSocket.readyState).toBe(FakeSocket.OPEN)
 		expect(getStatus().state).toBe('synced')
 	})
