@@ -83,12 +83,16 @@ test('real late attach bounds the wire snapshot and preserves the screen and out
 	const clients: WebSocket[] = []
 	const terminal = new XtermHeadless.Terminal({ cols, rows, allowProposedApi: true })
 	try {
-		writeFileSync(config, 'export default { notify: { enabled: false } }')
+		writeFileSync(config, 'export default {}')
 		const args = ['serve', '--config', config, '--port', String(port)]
 		const server = spawn(
 			process.execPath,
 			['--import', 'tsx', 'cli.ts', ...args, '--', process.execPath, '-e', producer],
-			{ cwd: join(import.meta.dirname, '..'), stdio: ['ignore', 'pipe', 'inherit'] },
+			{
+				cwd: join(import.meta.dirname, '..'),
+				stdio: ['ignore', 'pipe', 'inherit'],
+				env: { ...process.env, XDG_STATE_HOME: dir },
+			},
 		)
 		proc = server
 		const lines = createInterface({ input: server.stdout })
@@ -103,7 +107,7 @@ test('real late attach bounds the wire snapshot and preserves the screen and out
 			}
 		}
 		lines.close()
-		expect(listening).toBe(true)
+		if (!listening) throw new Error('Serve exited without announcing readiness')
 
 		async function attach(requestId: string) {
 			const client = openClient(port)
