@@ -170,7 +170,7 @@ K0 的 `check` 需要 K5 的 tap 修复才稳定；K5 的 `gate / quality` 需�
 本仓手工部署，合并不触发部署；生产部署不在本批范围。
 
 - （已撤回）R249 改派 grok-pi 作正式终审——盯守纠偏：终审只认原生 `--executor codex`。
-- **生产部署（待批）**：本批 11 张卡 + #224 全部合入 main（当前 a2aec6835c79b6f76ac98170593496d8497f6b01），herdweb 手工部署、尚未上线。是否部署及时机由用户决定；未获批前不部署。
+- **生产部署（已批已部署）**：用户批准后于 2026-12-01 09:04 CST 用 `~/.local/share/herdweb/scripts/update-prod.sh` 把生产 clone 从 ae56f75b35b9c39883a22732a6adce5a20d08a3b 切到 a2aec6835c79b6f76ac98170593496d8497f6b01；`herdweb.service` active、NRestarts=0、127.0.0.1:7681 在听、`/` 与 manifest 200、内联 bundle 含 K9 `drained` 判据；`check-exposure.sh https://herdr.zlxlabs.com` 前后均退出 0（受身份保护）。
 
 ## 8. 进度
 
