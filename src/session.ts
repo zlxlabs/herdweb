@@ -3,13 +3,18 @@ import { SerializeAddon } from '@xterm/addon-serialize'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import XtermHeadless from '@xterm/headless'
 import { type IPty, spawnPty } from './pty'
-import type { InputRejectedReason } from './session-protocol'
+import {
+	type InputRejectedReason,
+	type SnapshotMessage,
+	serialiseServerMessage,
+} from './session-protocol'
 
 const DEFAULT_COLS = 80
 const DEFAULT_ROWS = 24
 const TERMINAL_ERROR = 'Terminal failed; restart herdweb.'
 const MIRROR_HIGH_WATERMARK_BYTES = 1 * 1024 * 1024
 const MIRROR_LOW_WATERMARK_BYTES = 512 * 1024
+const SNAPSHOT_BUDGET_BYTES = 512 * 1024
 
 const HeadlessTerminal = XtermHeadless.Terminal
 type HeadlessTerminalInstance = InstanceType<typeof HeadlessTerminal>
@@ -19,9 +24,10 @@ export type SessionInputMessage =
 	| { readonly type: 'resize'; readonly cols: number; readonly rows: number }
 	| { readonly type: 'input-action'; readonly id: string; readonly data: string }
 
+type SessionSnapshot = Omit<SnapshotMessage, 'attachmentId'>
+
 export type SessionServerMessage =
-	// biome-ignore format: keep snapshot payload on one line
-	| { readonly type: 'snapshot'; readonly data: string; readonly sessionId: string; readonly outputWatermark: number }
+	| SessionSnapshot
 	| { readonly type: 'output'; readonly data: string; readonly seq: number }
 	| { readonly type: 'exit'; readonly exitCode: number; readonly signal: number | null }
 	| { readonly type: 'error'; readonly message: string }
@@ -188,7 +194,8 @@ export class SharedTerminalSession {
 		return last?.ts
 	}
 
-	async addClient(client: SessionClient): Promise<void> {
+	// Standalone session consumers have no WebSocket attachment ID.
+	async addClient(client: SessionClient, attachmentId = ''): Promise<void> {
 		if (this.terminalFailed) {
 			this.rejectUnavailable(client)
 			return
@@ -196,12 +203,12 @@ export class SharedTerminalSession {
 
 		const exitedBeforeSnapshot = this.exited
 		if (exitedBeforeSnapshot) {
-			const snapshot = await this.snapshot()
+			const snapshot = await this.snapshot(attachmentId)
 			if (this.terminalFailed) {
 				this.rejectUnavailable(client)
 				return
 			}
-			client.send({ type: 'snapshot', ...snapshot, sessionId: this.sessionId })
+			client.send(snapshot)
 			client.send({
 				type: 'exit',
 				exitCode: exitedBeforeSnapshot.exitCode,
@@ -212,7 +219,7 @@ export class SharedTerminalSession {
 		}
 
 		this.clients.add(client)
-		const snapshot = await this.snapshot()
+		const snapshot = await this.snapshot(attachmentId)
 		if (this.terminalFailed) {
 			if (this.clients.delete(client)) {
 				this.rejectUnavailable(client)
@@ -221,7 +228,7 @@ export class SharedTerminalSession {
 			}
 			return
 		}
-		client.send({ type: 'snapshot', ...snapshot, sessionId: this.sessionId })
+		client.send(snapshot)
 
 		const exitedAfterSnapshot = this.exited
 		if (exitedAfterSnapshot) {
@@ -274,15 +281,46 @@ export class SharedTerminalSession {
 		}
 	}
 
-	private async snapshot(): Promise<{ data: string; outputWatermark: number }> {
+	private async snapshot(attachmentId: string): Promise<SessionSnapshot> {
 		for (;;) {
 			const pending = this.pendingMirrorWrite
 			await pending
 			if (this.pendingMirrorWrite !== pending) continue
-			return {
-				data: this.serializeAddon.serialize() + this.serializeMouseEncoding(),
+
+			const linesTotal = this.mirror.buffer.normal.baseY
+			const mouseEncoding = this.serializeMouseEncoding()
+			const candidate = (scrollback: number): SessionSnapshot => ({
+				type: 'snapshot',
+				data: this.serializeAddon.serialize({ scrollback }) + mouseEncoding,
+				sessionId: this.sessionId,
 				outputWatermark: this.outputSeq,
+				...(scrollback < linesTotal && {
+					historyTruncated: true,
+					linesOmitted: linesTotal - scrollback,
+				}),
+			})
+			const fits = (snapshot: SessionSnapshot): boolean =>
+				Buffer.byteLength(serialiseServerMessage({ ...snapshot, attachmentId }), 'utf8') <=
+				SNAPSHOT_BUDGET_BYTES
+
+			const full = candidate(linesTotal)
+			if (linesTotal === 0 || fits(full)) return full
+			let best = candidate(0)
+			// The screen and terminal state are mandatory, even if they exceed the budget.
+			if (!fits(best)) return best
+			let low = 0
+			let high = linesTotal
+			while (high - low > 1) {
+				const mid = Math.floor((low + high) / 2)
+				const snapshot = candidate(mid)
+				if (fits(snapshot)) {
+					low = mid
+					best = snapshot
+				} else {
+					high = mid
+				}
 			}
+			return best
 		}
 	}
 

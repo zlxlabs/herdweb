@@ -250,16 +250,23 @@ function closeForProtocolViolation(raw: WebSocket, message: string): void {
 
 // This is the binding's wire boundary: real sockets cannot hold a deterministic bufferedAmount threshold for tests.
 export function createSessionClient(raw: WebSocket): {
-	send(message: ServerMessage): void
+	send(message: ServerMessage, target?: string | null): void
 	close(): void
 } {
 	return {
-		send(message) {
+		send(message, target = 'targetId' in message ? message.targetId : null) {
 			if (raw.readyState !== 1) return
 			const payload = serialiseServerMessage(message)
-			if (raw.bufferedAmount + Buffer.byteLength(payload, 'utf8') > MAX_OUTBOUND_BUFFERED_BYTES) {
-				raw.close(1013, 'slow-client')
-				return
+			const frameBytes = Buffer.byteLength(payload, 'utf8')
+			const bufferedBytes = raw.bufferedAmount
+			if (bufferedBytes + frameBytes > MAX_OUTBOUND_BUFFERED_BYTES) {
+				const details = { frameType: message.type, frameBytes, bufferedBytes, target }
+				if (bufferedBytes > 0) {
+					console.warn('herdweb: slow-client', details)
+					raw.close(1013, 'slow-client')
+					return
+				}
+				console.warn('herdweb: frame-too-large', details)
 			}
 			try {
 				raw.send(payload)
@@ -793,11 +800,10 @@ export async function serve(
 							const scoped: SessionClient = {
 								send(sessionMessage: SessionServerMessage) {
 									if (binding.getCapability(connection.id, capability.attachmentId) === null) return
-									// oxlint-disable-next-line typescript/consistent-type-assertions -- session frames gain attachmentId at the wire boundary
-									connection.transport.send({
-										...sessionMessage,
-										attachmentId: capability.attachmentId,
-									} as ServerMessage)
+									connection.transport.send(
+										{ ...sessionMessage, attachmentId: capability.attachmentId },
+										capability.targetId,
+									)
 									if (
 										sessionMessage.type === 'snapshot' &&
 										binding.snapshotSent(connection.id, capability).ok
@@ -816,7 +822,7 @@ export async function serve(
 								cols: message.cols,
 								rows: message.rows,
 							})
-							await session.addClient(scoped)
+							await session.addClient(scoped, capability.attachmentId)
 							if (!snapshotSent && binding.isCurrentAttempt(connection.id, capability)) {
 								binding.cancelAttach(connection.id, capability)
 							}

@@ -9,7 +9,12 @@ import { createImageDropController } from './controls/image-drop-controller'
 import { createHookRegistry, init } from './index'
 import { isRecord } from './notify/events'
 import { reconcilePushSubscription } from './notify/push-client'
-import { type ClientMessage, parseServerMessage, serialiseClientMessage } from './session-protocol'
+import {
+	type ClientMessage,
+	type SnapshotMessage,
+	parseServerMessage,
+	serialiseClientMessage,
+} from './session-protocol'
 import type { TargetSummary } from './session-protocol'
 import {
 	createTargetRestoreOverlay,
@@ -29,6 +34,7 @@ import type {
 } from './types'
 import { el } from './util/dom'
 import { onTap } from './util/tap'
+import { showToast } from './util/toast'
 
 /**
  * Inject the third-party font stylesheet only after window load.
@@ -816,10 +822,14 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 
 	function applySnapshot(
 		myEpoch: number,
-		myAttachmentId: string,
-		data: string,
-		snapshotSessionId: string,
-		outputWatermark: number,
+		{
+			attachmentId: myAttachmentId,
+			data,
+			sessionId: snapshotSessionId,
+			outputWatermark,
+			historyTruncated,
+			linesOmitted,
+		}: SnapshotMessage,
 	): void {
 		if (
 			myEpoch !== currentEpoch ||
@@ -843,6 +853,9 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 			remainingWrites -= 1
 			if (remainingWrites > 0) return
 			snapshotApplying = false
+			if (historyTruncated && linesOmitted !== undefined) {
+				showToast(`This attachment omitted ${linesOmitted} older history lines.`)
+			}
 			if (socket?.readyState === WebSocket.OPEN) {
 				socket.send(
 					serialiseClientMessage({
@@ -1021,13 +1034,7 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 				if (targetId === message.targetId) beginAttach(myEpoch, targetId, term.cols, term.rows)
 				return
 			case 'snapshot':
-				applySnapshot(
-					myEpoch,
-					message.attachmentId,
-					message.data,
-					message.sessionId,
-					message.outputWatermark,
-				)
+				applySnapshot(myEpoch, message)
 				return
 			case 'output':
 				handleOutput(myEpoch, message.attachmentId, message.seq, message.data)

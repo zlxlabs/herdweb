@@ -91,6 +91,22 @@ describe('session protocol', () => {
 		expect(parseServerMessage(serialiseServerMessage(message))).toEqual(message)
 	})
 
+	test('round-trips truncated snapshots and rejects incomplete truncation metadata', () => {
+		const message = {
+			type: 'snapshot' as const,
+			attachmentId: attachment.attachmentId,
+			data: '\u001b[2Jhello',
+			sessionId: 'session-1',
+			outputWatermark: 3,
+			historyTruncated: true as const,
+			linesOmitted: 4000,
+		}
+		expect(parseServerMessage(serialiseServerMessage(message))).toEqual(message)
+		expectInvalid({ ...message, historyTruncated: undefined })
+		expectInvalid({ ...message, linesOmitted: undefined })
+		expectInvalid({ ...message, linesOmitted: 0 })
+	})
+
 	test('round-trips sequenced output and action responses', () => {
 		const aid = attachment.attachmentId
 		const messages = [

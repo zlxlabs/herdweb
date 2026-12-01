@@ -61,6 +61,8 @@ export interface SnapshotMessage {
 	readonly data: string
 	readonly sessionId: string
 	readonly outputWatermark: number
+	readonly historyTruncated?: true
+	readonly linesOmitted?: number
 }
 
 export interface OutputMessage {
@@ -441,21 +443,32 @@ export function parseServerMessage(payload: string): ServerMessage | null {
 		if (protocol2TargetMessage !== null) return protocol2TargetMessage
 
 		switch (parsed.type) {
-			case 'snapshot':
-				return isProtocolId(parsed.attachmentId) &&
-					typeof parsed.data === 'string' &&
-					isProtocolId(parsed.sessionId) &&
-					Number.isInteger(parsed.outputWatermark) &&
-					typeof parsed.outputWatermark === 'number' &&
-					parsed.outputWatermark >= 0
-					? {
-							type: 'snapshot',
-							attachmentId: parsed.attachmentId,
-							data: parsed.data,
-							sessionId: parsed.sessionId,
-							outputWatermark: parsed.outputWatermark,
-						}
+			case 'snapshot': {
+				if (
+					!isProtocolId(parsed.attachmentId) ||
+					typeof parsed.data !== 'string' ||
+					!isProtocolId(parsed.sessionId) ||
+					typeof parsed.outputWatermark !== 'number' ||
+					!Number.isInteger(parsed.outputWatermark) ||
+					parsed.outputWatermark < 0
+				)
+					return null
+				const snapshot: SnapshotMessage = {
+					type: 'snapshot',
+					attachmentId: parsed.attachmentId,
+					data: parsed.data,
+					sessionId: parsed.sessionId,
+					outputWatermark: parsed.outputWatermark,
+				}
+				const { historyTruncated, linesOmitted } = parsed
+				if (historyTruncated === undefined && linesOmitted === undefined) return snapshot
+				return historyTruncated === true &&
+					typeof linesOmitted === 'number' &&
+					Number.isSafeInteger(linesOmitted) &&
+					linesOmitted > 0
+					? { ...snapshot, historyTruncated, linesOmitted }
 					: null
+			}
 
 			case 'output':
 				return isProtocolId(parsed.attachmentId) &&
