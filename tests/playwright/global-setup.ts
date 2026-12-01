@@ -1,5 +1,6 @@
 /**
- * Build the serve entry and the browser asset bundles once per playwright run.
+ * Build the serve entry and the browser assets for Playwright and the Vitest
+ * isolated-serve lifecycle test.
  *
  * Every isolated-serve spec used to spawn `tsx cli.ts serve`, paying a full cold
  * TypeScript compile (~12s) inside its own 30s test budget (#267). Building here
@@ -14,7 +15,7 @@ import { PREBUILT_SERVE_DIR, PREBUILT_SERVE_ENTRY } from './isolated-serve'
 
 const repoRoot = join(import.meta.dirname, '../..')
 
-export default async function globalSetup(): Promise<void> {
+export default async function buildPrebuiltServe(): Promise<void> {
 	rmSync(PREBUILT_SERVE_DIR, { recursive: true, force: true })
 	mkdirSync(PREBUILT_SERVE_DIR, { recursive: true })
 	// The bundle runs as a published build, so it serves these assets from its own

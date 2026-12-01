@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import WebSocket from 'ws'
 import { sleep, spawnProcess } from '../src/util/node-compat'
+import buildPrebuiltServe from './playwright/global-setup'
+import { PREBUILT_SERVE_ENTRY } from './playwright/isolated-serve'
 
 const repoRoot = join(import.meta.dirname, '..')
 const tsxLoader = join(repoRoot, 'node_modules/tsx/dist/loader.mjs')
@@ -82,16 +84,18 @@ async function waitForStderr(proc: ReturnType<typeof spawnProcess>, marker: stri
 	})
 }
 
-function orphanedServePids(port: number): number[] {
-	const output = execFileSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' })
-	return output
-		.split('\n')
-		.map((line) => line.trim().split(/\s+/, 3))
-		.filter(
-			(fields) => fields[1] === '1' && fields[2]?.includes(`cli.ts serve --port ${port}`) === true,
-		)
-		.map((fields) => Number(fields[0]))
-		.filter((pid) => Number.isInteger(pid) && pid > 0)
+function isolatedServePids(port: number): number[] {
+	const output = execFileSync('ps', ['-ww', '-eo', 'pid=,args='], { encoding: 'utf8' })
+	const entry = `${PREBUILT_SERVE_ENTRY} serve `
+	return output.split('\n').flatMap((line) => {
+		const [pid, ...args] = line.trim().split(/\s+/)
+		const [exe, flag, loader] = args
+		if (exe !== process.execPath || flag !== '--import' || loader !== 'tsx') return []
+		const command = args.slice(3).join(' ')
+		return command.startsWith(entry) && ` ${command} `.includes(` --port ${port} `)
+			? [Number(pid)]
+			: []
+	})
 }
 
 function attachDefaultTarget(ws: WebSocket, requestId: string): Promise<string> {
@@ -141,6 +145,7 @@ async function readPort(proc: ReturnType<typeof spawnProcess>): Promise<number> 
 }
 
 test('isolated serve dies with the caller process', async () => {
+	await buildPrebuiltServe()
 	const configHome = mkdtempSync(join(tmpdir(), 'herdweb-empty-config-'))
 	const caller = spawnProcess(
 		[
@@ -165,19 +170,15 @@ test('isolated serve dies with the caller process', async () => {
 	try {
 		port = await readPort(caller)
 		expect(await isPortListening(port)).toBe(true)
+		expect(isolatedServePids(port)).toHaveLength(1)
 		caller.kill('SIGKILL')
 		await sleep(100)
 		await waitForPort(port, false, 10_000)
-		expect(orphanedServePids(port)).toEqual([])
+		expect(isolatedServePids(port)).toEqual([])
 	} finally {
 		caller.kill('SIGKILL')
 		if (port !== undefined) {
-			const output = execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
-			for (const line of output.split('\n')) {
-				if (!line.includes(`cli.ts serve --port ${port}`)) continue
-				const pid = Number(line.trim().split(/\s+/, 1)[0])
-				if (Number.isInteger(pid) && pid > 0) process.kill(pid, 'SIGKILL')
-			}
+			for (const pid of isolatedServePids(port)) process.kill(pid, 'SIGKILL')
 		}
 		rmSync(configHome, { recursive: true, force: true })
 	}

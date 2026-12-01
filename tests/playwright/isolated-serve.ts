@@ -4,8 +4,8 @@
  * modes) without sharing a PTY with another test.
  * Uses a temp HOME so the user's real ~/.config/herdweb/ config can't leak in.
  *
- * Serve runs from the bundle that tests/playwright/global-setup.ts builds once per
- * playwright run: spawning `tsx cli.ts serve` per test paid a full cold TypeScript
+ * Serve runs from the bundle built by Playwright global setup or by the Vitest
+ * lifecycle test. Spawning `tsx cli.ts serve` per test paid a full cold TypeScript
  * compile (~12s) inside every spec's 30s budget (#267).
  */
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
@@ -16,7 +16,7 @@ import { spawnProcess } from '../../src/util/node-compat'
 
 const repoRoot = join(import.meta.dirname, '../..')
 /**
- * Prebuilt serve entry and browser assets, written by tests/playwright/global-setup.ts.
+ * Prebuilt serve entry and browser assets shared by both test runners.
  * Lives in node_modules/.cache: pnpm- and git-ignored, and outside the biome scan
  * (`files.ignore`) so `pnpm run check` never lints generated bundle output.
  */
@@ -125,7 +125,7 @@ export async function waitForHttp(
 	const stdoutOutput = getStdout().length > 0 ? getStdout().join('\n') : '<no stdout>'
 	const stderrOutput = getStderr().length > 0 ? getStderr().join('\n') : '<no stderr>'
 	throw new Error(
-		`timed out waiting for ${url}: 就绪行未出现 (process still running after ${hangGuardMs}ms)\nstdout:\n${stdoutOutput}\nstderr:\n${stderrOutput}`,
+		`timed out waiting for ${url}: readiness line not found (process still running after ${hangGuardMs}ms)\nstdout:\n${stdoutOutput}\nstderr:\n${stderrOutput}`,
 	)
 }
 
@@ -161,15 +161,15 @@ export async function startIsolatedServe(
 		isolateTmpDir,
 		killWithParent = true,
 	} = options
+	if (!existsSync(PREBUILT_SERVE_ENTRY)) {
+		throw new Error(
+			`PREBUILT-SERVE-MISSING: ${PREBUILT_SERVE_ENTRY}. Build it with tests/playwright/global-setup.ts before starting isolated serve.`,
+		)
+	}
+
 	const port = await reservePort()
 	const home = mkdtempSync(join(tmpdir(), 'herdweb-playwright-home-'))
 	const serveTmp = isolateTmpDir ? mkdtempSync(join(tmpdir(), 'herdweb-playwright-tmp-')) : null
-
-	if (!existsSync(PREBUILT_SERVE_ENTRY)) {
-		throw new Error(
-			`PREBUILT-SERVE-MISSING: ${PREBUILT_SERVE_ENTRY} — tests/playwright/global-setup.ts builds it; run this spec through playwright.config.ts instead of pointing the CLI at the spec file.`,
-		)
-	}
 
 	const proc = spawnProcess(
 		[
