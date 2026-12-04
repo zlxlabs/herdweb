@@ -8,8 +8,10 @@ Hooks are registered programmatically — they are not part of `defineConfig()`.
 
 ## SendSource type
 
+`SendSource` in this reference is checked against `src/hooks/registry.ts` by `tests/hooks-skill-sync.test.ts`.
+
 ```typescript
-type SendSource = 'toolbar' | 'drawer' | 'floating-buttons' | 'mobile-init'
+type SendSource = 'toolbar' | 'drawer' | 'floating-buttons' | 'dpad' | 'mobile-init'
 ```
 
 ## Hook reference
