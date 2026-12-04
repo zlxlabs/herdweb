@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest'
 const repoRoot = process.cwd()
 
 function unionLiterals(definition: string): string[] {
-	return [...definition.matchAll(/'([^']+)'/g)].map((match) => match[1]!)
+	return [...definition.matchAll(/'([^']+)'/g)]
+		.map((match) => match[1])
+		.filter((literal): literal is string => literal !== undefined)
 }
 
 describe('hook skill source reference', () => {
