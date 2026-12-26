@@ -1,5 +1,19 @@
 import { defineConfig } from 'vitest/config'
 
+const DOM_TESTS = [
+	'tests/asr-engine.test.ts',
+	'tests/attach-rejected-reconnect.test.ts',
+	'tests/client-connection.test.ts',
+	'tests/client-send-backlog.test.ts',
+	'tests/client-targets.test.ts',
+	'tests/composer-send-claim.test.ts',
+	'tests/gesture-lock-release.test.ts',
+	'tests/gestures.test.ts',
+	'tests/notify-push.test.ts',
+	'tests/tap.test.ts',
+	'tests/target-restore.test.ts',
+]
+
 export default defineConfig({
 	test: {
 		testTimeout: 30_000,
@@ -8,7 +22,8 @@ export default defineConfig({
 				extends: true,
 				test: {
 					name: { label: 'node', color: 'green' },
-					include: ['tests/cli-config-validation.test.ts', 'tests/serve-abuse.test.ts'],
+					include: ['tests/**/*.test.ts'],
+					exclude: DOM_TESTS,
 					environment: 'node',
 				},
 			},
@@ -16,8 +31,7 @@ export default defineConfig({
 				extends: true,
 				test: {
 					name: { label: 'dom', color: 'blue' },
-					include: ['tests/**/*.test.ts'],
-					exclude: ['tests/cli-config-validation.test.ts', 'tests/serve-abuse.test.ts'],
+					include: DOM_TESTS,
 					environment: 'happy-dom',
 				},
 			},
