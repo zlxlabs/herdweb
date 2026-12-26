@@ -56,19 +56,34 @@ type ServeProc = ReturnType<typeof spawnProcess>
 
 function captureRecentLines(
 	stream: ServeProc['stdout'] | ServeProc['stderr'] | undefined,
+	onLine?: (line: string) => void,
 	maxLines = 20,
-): () => string[] {
-	if (!stream) return () => []
+): { getLines: () => string[]; dispose: () => void } {
+	if (!stream) return { getLines: () => [], dispose: () => {} }
 	const lines: string[] = []
 	let rest = ''
-	stream.setEncoding('utf8')
-	stream.on('data', (chunk: string) => {
+	let disposed = false
+	const onData = (chunk: string): void => {
 		const parts = (rest + chunk).split('\n')
 		rest = parts.pop() ?? ''
 		lines.push(...parts)
 		if (lines.length > maxLines) lines.splice(0, lines.length - maxLines)
-	})
-	return () => (rest ? [...lines, rest].slice(-maxLines) : [...lines])
+		if (!onLine) return
+		for (const line of parts) {
+			if (disposed) return
+			onLine(line)
+		}
+		if (!disposed && rest) onLine(rest)
+	}
+	stream.setEncoding('utf8')
+	stream.on('data', onData)
+	return {
+		getLines: () => (rest ? [...lines, rest].slice(-maxLines) : [...lines]),
+		dispose: () => {
+			disposed = true
+			stream.off('data', onData)
+		},
+	}
 }
 
 /** `proc` present: wait for `herdweb: serving on `. One-arg calls (proxy.spec.ts) poll HTTP. */
@@ -91,42 +106,63 @@ export async function waitForHttp(
 		throw new Error(`timed out waiting for ${url} (HTTP never became ready after ${hangGuardMs}ms)`)
 	}
 
-	const getStdout = captureRecentLines(proc.stdout)
-	const getStderr = captureRecentLines(proc.stderr)
-	let exitStatus: { code: number } | null = null
-	proc.exited.then(
-		(code) => {
-			exitStatus = { code }
-		},
-		() => {
-			exitStatus = { code: 1 }
-		},
-	)
-	const getExitStatus = (): { code: number } | null => exitStatus
-	const deadline = Date.now() + hangGuardMs
-	while (Date.now() < deadline) {
-		const earlyExit = getExitStatus()
-		if (earlyExit !== null) {
-			const stderrOutput = getStderr().length > 0 ? getStderr().join('\n') : '<no stderr>'
-			throw new Error(
-				`timed out waiting for ${url} (process exit code ${earlyExit.code})\nstderr:\n${stderrOutput}`,
+	return new Promise<void>((resolve, reject) => {
+		let settled = false
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const disposers: Array<() => void> = []
+
+		const settle = (fn: () => void): void => {
+			if (settled) return
+			settled = true
+			if (timer !== undefined) {
+				clearTimeout(timer)
+				timer = undefined
+			}
+			while (disposers.length > 0) disposers.pop()?.()
+			fn()
+		}
+
+		const stdout = captureRecentLines(proc.stdout, (line) => {
+			if (line.startsWith(READY_LINE_PREFIX)) settle(resolve)
+		})
+		disposers.push(stdout.dispose)
+		if (settled) {
+			stdout.dispose()
+			return
+		}
+		const stderr = captureRecentLines(proc.stderr)
+		disposers.push(stderr.dispose)
+
+		const failWithExit = (code: number): void => {
+			if (settled) return
+			const stderrOutput =
+				stderr.getLines().length > 0 ? stderr.getLines().join('\n') : '<no stderr>'
+			settle(() =>
+				reject(
+					new Error(
+						`timed out waiting for ${url} (process exit code ${code})\nstderr:\n${stderrOutput}`,
+					),
+				),
 			)
 		}
-		if (getStdout().some((line) => line.startsWith(READY_LINE_PREFIX))) return
-		await new Promise((resolve) => setTimeout(resolve, 100))
-	}
-	const finalExit = getExitStatus()
-	if (finalExit !== null) {
-		const stderrOutput = getStderr().length > 0 ? getStderr().join('\n') : '<no stderr>'
-		throw new Error(
-			`timed out waiting for ${url} (process exit code ${finalExit.code})\nstderr:\n${stderrOutput}`,
-		)
-	}
-	const stdoutOutput = getStdout().length > 0 ? getStdout().join('\n') : '<no stdout>'
-	const stderrOutput = getStderr().length > 0 ? getStderr().join('\n') : '<no stderr>'
-	throw new Error(
-		`timed out waiting for ${url}: readiness line not found (process still running after ${hangGuardMs}ms)\nstdout:\n${stdoutOutput}\nstderr:\n${stderrOutput}`,
-	)
+
+		proc.exited.then(failWithExit, () => failWithExit(1))
+
+		timer = setTimeout(() => {
+			if (settled) return
+			const stdoutOutput =
+				stdout.getLines().length > 0 ? stdout.getLines().join('\n') : '<no stdout>'
+			const stderrOutput =
+				stderr.getLines().length > 0 ? stderr.getLines().join('\n') : '<no stderr>'
+			settle(() =>
+				reject(
+					new Error(
+						`timed out waiting for ${url}: readiness line not found (process still running after ${hangGuardMs}ms)\nstdout:\n${stdoutOutput}\nstderr:\n${stderrOutput}`,
+					),
+				),
+			)
+		}, hangGuardMs)
+	})
 }
 
 interface IsolatedServe {
