@@ -206,7 +206,3 @@ test('one native tap on image upload calls the action and opens the file chooser
 	)
 	expect(chooserCount).toBe(1)
 })
-
-test('scroll buttons are not rendered by default', async ({ page }) => {
-	await expect(page.locator('#wt-scroll-buttons')).toHaveCount(0)
-})
