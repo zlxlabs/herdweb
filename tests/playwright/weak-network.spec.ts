@@ -206,6 +206,7 @@ test('offline event invalidates an OPEN socket before keyboard input is sent', a
 })
 
 test('brief hidden then visible reuses the live socket without attach-target', async ({ page }) => {
+	await page.clock.install()
 	await installSocketProbe(page)
 	await page.goto('/')
 	await page.waitForSelector('#terminal .xterm')
@@ -217,7 +218,7 @@ test('brief hidden then visible reuses the live socket without attach-target', a
 	await expect(page.locator('body')).toContainText(marker)
 
 	await setPageVisibility(page, 'hidden')
-	await page.waitForTimeout(10_000)
+	await page.clock.runFor(10_000)
 	await setPageVisibility(page, 'visible')
 	await waitForSynced(page)
 
@@ -352,6 +353,7 @@ test.describe('composer action weak network', () => {
 				socket.send(message)
 			})
 		})
+		await page.clock.install()
 		await installSocketProbe(page)
 		await page.goto(serve.url)
 		await waitForSynced(page)
@@ -369,13 +371,26 @@ test.describe('composer action weak network', () => {
 			status: 'pending',
 		})
 		await page.screenshot({ path: 'test-results/composer-pending.png' })
+		await expect.poll(() => dropped).toBe(true)
 		await context.setOffline(true)
 		await waitForState(page, 'disconnected')
-		await page.waitForTimeout(15_000)
+		await page.clock.runFor(14_000)
+		await expect(
+			composer.locator('.wt-asr-composer-message[data-submission-status="pending"]'),
+		).toBeVisible()
+		await page.clock.runFor(1_000)
+		await expect(
+			composer.locator('.wt-asr-composer-message[data-submission-status="unknown"]'),
+		).toBeVisible()
 		await page.screenshot({ path: 'test-results/composer-unknown.png' })
 		await context.setOffline(false)
 		await waitForSynced(page)
 		await expect.poll(() => getActionFrames(page), { timeout: 15_000 }).toHaveLength(2)
+		const actions = (await getActionFrames(page)).map((frame) => JSON.parse(frame))
+		expect({ id: actions[1].id, data: actions[1].data }).toEqual({
+			id: actions[0].id,
+			data: actions[0].data,
+		})
 		await expect(page.locator('#terminal .xterm-rows')).toContainText(marker, { timeout: 5_000 })
 		const terminalText = (await page.locator('#terminal .xterm-rows').textContent()) ?? ''
 		expect(terminalText.split(marker).length - 1).toBe(1)
