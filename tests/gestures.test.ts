@@ -169,7 +169,6 @@ describe('pageSeq', () => {
 	test('returns page down sequence', () => {
 		expect(pageSeq('down')).toBe('\x1b[6~')
 	})
-
 })
 
 describe('terminalGrid', () => {

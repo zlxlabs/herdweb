@@ -46,5 +46,4 @@ describe('deploy unit CLI contract', () => {
 			expect(parsed.value.command_.length).toBeGreaterThan(0)
 		}
 	})
-
 })
