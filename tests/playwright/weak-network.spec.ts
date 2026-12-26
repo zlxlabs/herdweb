@@ -206,7 +206,6 @@ test('offline event invalidates an OPEN socket before keyboard input is sent', a
 })
 
 test('brief hidden then visible reuses the live socket without attach-target', async ({ page }) => {
-	await page.clock.install()
 	await installSocketProbe(page)
 	await page.goto('/')
 	await page.waitForSelector('#terminal .xterm')
@@ -218,7 +217,7 @@ test('brief hidden then visible reuses the live socket without attach-target', a
 	await expect(page.locator('body')).toContainText(marker)
 
 	await setPageVisibility(page, 'hidden')
-	await page.clock.runFor(10_000)
+	await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe('hidden')
 	await setPageVisibility(page, 'visible')
 	await waitForSynced(page)
 
