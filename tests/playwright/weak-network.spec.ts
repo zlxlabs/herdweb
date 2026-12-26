@@ -364,6 +364,7 @@ test.describe('composer action weak network', () => {
 			.join('')
 		const composer = page.locator('#wt-asr-composer')
 		await composer.locator('textarea').fill(`printf '${escaped}\\n'`)
+		await page.clock.pauseAt(Date.now())
 		await composer.locator('.wt-composer-send').click()
 		await expect.poll(() => getActionFrames(page)).toHaveLength(1)
 		expect(JSON.parse((await getPendingAtActionSend(page))[0] ?? '{}').pending).toMatchObject({
@@ -384,6 +385,7 @@ test.describe('composer action weak network', () => {
 		).toBeVisible()
 		await page.screenshot({ path: 'test-results/composer-unknown.png' })
 		await context.setOffline(false)
+		await page.clock.resume()
 		await waitForSynced(page)
 		await expect.poll(() => getActionFrames(page), { timeout: 15_000 }).toHaveLength(2)
 		const actions = (await getActionFrames(page)).map((frame) => JSON.parse(frame))
