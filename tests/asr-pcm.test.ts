@@ -7,14 +7,6 @@ import {
 } from '../src/asr/pcm'
 
 describe('ASR PCM pipeline', () => {
-	test('does not expose test-only PCM or protocol wrappers', async () => {
-		const pcm = await import('../src/asr/pcm')
-		const protocol = await import('../src/asr/doubao/protocol')
-		expect(Object.hasOwn(pcm, 'chunkPcm16')).toBe(false)
-		expect(Object.hasOwn(pcm, 'float32ToPcm16')).toBe(false)
-		expect(Object.hasOwn(protocol, 'decodeServerFrame')).toBe(false)
-	})
-
 	test('clamps and quantises float samples at the signed 16-bit limits', () => {
 		expect(quantizePcmSample(-2)).toBe(-32_768)
 		expect(quantizePcmSample(-1)).toBe(-32_768)

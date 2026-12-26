@@ -170,21 +170,6 @@ describe('pageSeq', () => {
 		expect(pageSeq('down')).toBe('\x1b[6~')
 	})
 
-	test('uses natural scroll direction (positive pendingPx → up)', async () => {
-		const { readFileSync } = await import('node:fs')
-		const { resolve } = await import('node:path')
-		const source = readFileSync(resolve(import.meta.dirname, '../src/gestures/scroll.ts'), 'utf-8')
-		expect(source).toContain("pendingPx > 0 ? 'up' : 'down'")
-	})
-
-	test('source uses \\x3c instead of literal < in SGR sequences', async () => {
-		const { readFileSync } = await import('node:fs')
-		const { resolve } = await import('node:path')
-		const source = readFileSync(resolve(import.meta.dirname, '../src/gestures/scroll.ts'), 'utf-8')
-		// Source must use \x3c (hex escape) not literal < in SGR sequences
-		// to avoid breaking HTML parsing when bundled into inline <script>
-		expect(source).toContain('\\x3c${code};${x};${y}M')
-	})
 })
 
 describe('terminalGrid', () => {

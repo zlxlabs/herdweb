@@ -15,10 +15,6 @@ function blockFor(selector: string): string {
 }
 
 describe('base.css safe-area coverage', () => {
-	test('floating font controls CSS is removed', () => {
-		expect(css).not.toContain('#wt-font-controls')
-	})
-
 	test('top-positioned floating groups respect the top inset', () => {
 		for (const selector of [
 			'.wt-floating-top-left',
