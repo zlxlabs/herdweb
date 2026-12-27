@@ -15,6 +15,30 @@ const TERMINAL_ERROR = 'Terminal failed; restart herdweb.'
 const MIRROR_HIGH_WATERMARK_BYTES = 1 * 1024 * 1024
 const MIRROR_LOW_WATERMARK_BYTES = 512 * 1024
 const SNAPSHOT_BUDGET_BYTES = 512 * 1024
+// A sequence this long without a terminator is not awaited forever: the snapshot
+// degrades to the pre-sequence screen until the mirror returns to the ground state.
+const MAX_UNSETTLED_OUTPUT_BYTES = 4096
+// 7-bit and 8-bit forms: ESC, CSI, OSC, DCS, SOS, PM and APC start a sequence.
+const SEQUENCE_INTRODUCERS = ['\x1b', '\x9b', '\x9d', '\x90', '\x98', '\x9e', '\x9f']
+// BEL, ST (ESC \\ or 0x9C), CAN and SUB end a string sequence; ESC leaves it for the next byte.
+const SEQUENCE_TERMINATORS = [...SEQUENCE_INTRODUCERS.slice(0, 1), '\x07', '\x9c', '\x18', '\x1a']
+
+function lastIndexOfAny(data: string, chars: readonly string[]): number {
+	let last = -1
+	for (const char of chars) {
+		last = Math.max(last, data.lastIndexOf(char))
+	}
+	return last
+}
+
+function indexOfAny(data: string, chars: readonly string[]): number {
+	let first = -1
+	for (const char of chars) {
+		const at = data.indexOf(char)
+		if (at >= 0 && (first < 0 || at < first)) first = at
+	}
+	return first
+}
 
 const HeadlessTerminal = XtermHeadless.Terminal
 type HeadlessTerminalInstance = InstanceType<typeof HeadlessTerminal>
@@ -115,6 +139,7 @@ export class SharedTerminalSession {
 	private mirrorPaused = false
 	private outputSeq = 0
 	private unsettledOutput = ''
+	private unsettledOverflowed = false
 	private terminalFailed = false
 	private readonly inputActions = new Map<string, string>()
 	private readonly activityRecords: ActivityRecord[] = []
@@ -166,10 +191,16 @@ export class SharedTerminalSession {
 			}
 			// serve drops every frame for a target once its exit is published, so the
 			// exit is published only once joining clients hold their snapshot and exit.
-			void Promise.all(this.joining).then(() => {
+			const publishExit = async (): Promise<void> => {
+				// Joins started while waiting are awaited too; a failing join is reported by
+				// its own addClient caller and must not strand or crash the exit.
+				while (this.joining.size > 0) {
+					await Promise.allSettled(this.joining)
+				}
 				this.exitResolve?.(exit)
 				this.exitResolve = null
-			})
+			}
+			void publishExit()
 		})
 	}
 
@@ -358,12 +389,31 @@ export class SharedTerminalSession {
 		const parserState = this.mirror._core?._inputHandler?._parser?.currentState
 		if (parserState === undefined || parserState === 0) {
 			this.unsettledOutput = ''
+			this.unsettledOverflowed = false
 			return
 		}
-		// Only a sequence in progress can follow the last ESC; text before it is rendered.
-		const consumed = this.unsettledOutput + data
-		const start = consumed.lastIndexOf('\x1b')
+		let consumed: string
+		if (this.unsettledOverflowed) {
+			// The pending sequence is already lost; only a terminator can resynchronise.
+			const terminator = lastIndexOfAny(data, SEQUENCE_TERMINATORS)
+			if (terminator < 0) return
+			this.unsettledOverflowed = false
+			consumed = data.slice(terminator)
+		} else if (this.unsettledOutput === '') {
+			consumed = data
+		} else {
+			// A terminator ends the pending sequence, so anything before it is rendered.
+			const terminator = lastIndexOfAny(data, SEQUENCE_TERMINATORS)
+			consumed = terminator < 0 ? this.unsettledOutput + data : data.slice(terminator)
+		}
+		// Only a sequence in progress can follow the last introducer. A trailing ESC
+		// is itself the introducer of an ST or escape waiting for its next byte.
+		const start = indexOfAny(consumed, SEQUENCE_INTRODUCERS)
 		this.unsettledOutput = start < 0 ? '' : consumed.slice(start)
+		if (Buffer.byteLength(this.unsettledOutput, 'utf8') > MAX_UNSETTLED_OUTPUT_BYTES) {
+			this.unsettledOverflowed = true
+			this.unsettledOutput = ''
+		}
 	}
 
 	private writePty(data: string): boolean {

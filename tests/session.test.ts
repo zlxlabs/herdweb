@@ -63,6 +63,88 @@ async function lateJoinSnapshot(sequence: string): Promise<string> {
 	}
 }
 
+// Print each step as its own PTY chunk, taking a snapshot while the PTY waits between
+// steps. Returns, per step, what a late client rebuilds from "snapshot + later output".
+async function snapshotAcrossSplit(...steps: string[]) {
+	const prints = steps.map((_, index) => `printf %s "$${index + 1}"`).join('; read -r; ')
+	const session = new SharedTerminalSession(['bash', '-c', `stty -echo; ${prints}`, '_', ...steps])
+	const watcher = createClientRecorder()
+	const lates = steps.map(() => createClientRecorder())
+	try {
+		await session.addClient(watcher.client)
+		for (const [index, late] of lates.entries()) {
+			// The tty turns each newline of a step into CRLF.
+			await vi.waitFor(() => {
+				const printed = receivedText(watcher).replaceAll('\r\n', '\n')
+				expect(printed.endsWith(steps.slice(0, index + 1).join(''))).toBe(true)
+			})
+			await session.addClient(late.client)
+			if (index < lates.length - 1) {
+				session.handleClientMessage(watcher.client, { type: 'input', data: '\n' })
+			}
+		}
+		await session.onExit
+		const rebuilt: string[] = []
+		for (const late of lates) {
+			const snapshot = late.getMessages()[0]
+			if (snapshot?.type !== 'snapshot') throw new Error('snapshot missing')
+			const terminal = new XtermHeadless.Terminal({
+				allowProposedApi: true,
+				cols: 80,
+				rows: 24,
+				scrollback: 5000,
+			})
+			const rebuilder = new SerializeAddon()
+			terminal.loadAddon(rebuilder)
+			const later = late
+				.getMessages()
+				.filter(
+					(message): message is Extract<SessionServerMessage, { type: 'output' }> =>
+						message.type === 'output' && message.seq > snapshot.outputWatermark,
+				)
+				.map((message) => message.data)
+				.join('')
+			terminal.write(snapshot.data + later)
+			await new Promise<void>((resolve) => terminal.write('', resolve))
+			rebuilt.push(rebuilder.serialize())
+		}
+		const { serializeAddon } = session as unknown as { serializeAddon: { serialize(): string } }
+		return {
+			session,
+			data: lates.map((late) => {
+				const snapshot = late.getMessages()[0]
+				return snapshot?.type === 'snapshot' ? snapshot.data : ''
+			}),
+			rebuilt,
+			mirror: serializeAddon.serialize(),
+		}
+	} finally {
+		await session.dispose()
+	}
+}
+
+// Hold every snapshot barrier of a session; the PTY keeps running and broadcasting.
+function holdSnapshotBarriers(session: SharedTerminalSession): {
+	held: number
+	releaseNext(): void
+} {
+	const { mirror } = session as unknown as { mirror: { write: MirrorWrite } }
+	const write = mirror.write.bind(mirror)
+	const held: Array<() => void> = []
+	vi.spyOn(mirror, 'write').mockImplementation((data, callback) => {
+		if (data === '') held.push(callback)
+		else write(data, callback)
+	})
+	return {
+		get held() {
+			return held.length
+		},
+		releaseNext() {
+			held.shift()?.()
+		},
+	}
+}
+
 function createMirrorBacklogProbe() {
 	const session = new SharedTerminalSession(['bash', '--norc', '--noprofile', '-lc', 'sleep 5'])
 	const pty = (session as unknown as { pty: IPty }).pty
@@ -563,48 +645,142 @@ describe('SharedTerminalSession', () => {
 		expect(await lateJoinSnapshot('\\e[?1006h\\e[?1006l')).not.toContain('\x1b[?1006h')
 	})
 
-	test('snapshot carries an escape sequence that a PTY chunk split in two', async () => {
-		// The first printf leaves the mirror parser mid-SGR until the shell is woken.
+	test('snapshot carries a 7-bit escape sequence split across PTY chunks', async () => {
+		const { data, rebuilt, mirror } = await snapshotAcrossSplit('pre-\x1b[31', 'm-red\x1b[0m\n')
+		expect(data[0]?.endsWith('pre-\x1b[31')).toBe(true)
+		expect(rebuilt[0]).toBe(mirror)
+	})
+
+	test('snapshot carries an 8-bit C1 sequence split across PTY chunks', async () => {
+		const { data, rebuilt, mirror } = await snapshotAcrossSplit('pre-\x9b31', 'm-red\x9b0m\n')
+		expect(data[0]?.endsWith('pre-\x9b31')).toBe(true)
+		expect(mirror).toContain('-red')
+		expect(rebuilt[0]).toBe(mirror)
+	})
+
+	test('snapshot keeps a lone ESC that is the first half of a split ST', async () => {
+		for (const pending of ['\x1b]0;title', '\x1bP1;2qpayload']) {
+			const { data, rebuilt, mirror } = await snapshotAcrossSplit(
+				pending,
+				'\x1b',
+				'\\after\x1b[0m\n',
+			)
+			expect(data[1]?.endsWith('\x1b'), pending).toBe(true)
+			expect(mirror, pending).toContain('after')
+			expect(rebuilt[1], pending).toBe(mirror)
+		}
+	})
+
+	test('snapshot drops a sequence that the chunk ended and keeps the new one', async () => {
+		const { data, rebuilt, mirror } = await snapshotAcrossSplit(
+			'\x1b]0;old-title',
+			'\x07visible\x1b[31',
+			'mred\x1b[0m\n',
+		)
+		expect(data[1]).toContain('visible')
+		expect(data[1]).not.toContain('old-title')
+		expect(data[1]?.endsWith('visible\x1b[31')).toBe(true)
+		expect(rebuilt[1]).toBe(mirror)
+		expect(rebuilt[2]).toBe(mirror)
+	})
+
+	test('snapshot bounds an unterminated string sequence and recovers on its terminator', async () => {
+		const { data, rebuilt, mirror, session } = await snapshotAcrossSplit(
+			`\x1b]52;c;${'x'.repeat(5000)}`,
+			'y'.repeat(20_000),
+			'\x07after-title',
+			'\x1b[31',
+			'mred\x1b[0m\n',
+		)
+		const tracked = session as unknown as { unsettledOutput: string }
+		expect(data[0]?.length).toBeLessThan(4096)
+		expect(data[0]).not.toContain('xxxx')
+		// Degraded, not divergent: nothing pending is replayed while it is untracked.
+		expect(tracked.unsettledOutput).toBe('')
+		expect(data[3]?.endsWith('after-title\x1b[31')).toBe(true)
+		expect(rebuilt[3]).toBe(mirror)
+		expect(rebuilt[4]).toBe(mirror)
+		expect(mirror).toContain('mred')
+	})
+
+	test('a failing join neither causes an unhandled rejection nor strands the exit', async () => {
+		// No echo: only the snapshot itself may reach the failing client.
 		const session = new SharedTerminalSession([
 			'bash',
 			'-c',
-			'stty -echo; printf "pre-\\033[31"; read -r; printf "m-red-post\\033[0m\\n"',
+			'stty -echo; read -r; printf exit-marker',
 		])
 		const watcher = createClientRecorder()
-		const recorder = createClientRecorder()
+		const failing = createClientRecorder()
+		const send = failing.client.send.bind(failing.client)
+		failing.client.send = (message: SessionServerMessage) => {
+			if (message.type === 'snapshot') throw new Error('fixture send failure')
+			send(message)
+		}
+		const unhandled: unknown[] = []
+		const onUnhandled = (reason: unknown) => unhandled.push(reason)
+		process.on('unhandledRejection', onUnhandled)
 		try {
 			await session.addClient(watcher.client)
+			const barrier = holdSnapshotBarriers(session)
+			const attach = session.addClient(failing.client)
+			await vi.waitFor(() => expect(barrier.held).toBe(1))
+			session.handleClientMessage(watcher.client, { type: 'input', data: '\n' })
+			await vi.waitFor(() =>
+				expect(watcher.getMessages().at(-1)).toMatchObject({ type: 'exit', exitCode: 0 }),
+			)
+			barrier.releaseNext()
+			await expect(attach).rejects.toThrow('fixture send failure')
+			expect(await session.onExit).toMatchObject({ exitCode: 0 })
+			await new Promise<void>((resolve) => setImmediate(resolve))
+			expect(unhandled).toEqual([])
+		} finally {
+			process.off('unhandledRejection', onUnhandled)
+			await session.dispose()
+		}
+	})
 
-			await vi.waitFor(() => expect(receivedText(watcher)).toContain('pre-\x1b[31'))
-			await session.addClient(recorder.client)
-			const snapshot = recorder.getMessages()[0]
-			if (snapshot?.type !== 'snapshot') throw new Error('snapshot missing')
-			// Parsed by the mirror but not executed: neither rendered nor after the watermark.
-			expect(snapshot.data.endsWith('pre-\x1b[31')).toBe(true)
+	test('joins started during the exit wait are settled before the exit is published', async () => {
+		const session = new SharedTerminalSession(['bash', '-c', 'printf join-marker; read -r'])
+		const watcher = createClientRecorder()
+		const first = createClientRecorder()
+		const second = createClientRecorder()
+		try {
+			await session.addClient(watcher.client)
+			const barrier = holdSnapshotBarriers(session)
+			const firstJoin = session.addClient(first.client)
+			await vi.waitFor(() => expect(barrier.held).toBe(1))
+			session.handleClientMessage(watcher.client, { type: 'input', data: '\n' })
+			await vi.waitFor(() =>
+				expect(watcher.getMessages().at(-1)).toMatchObject({ type: 'exit', exitCode: 0 }),
+			)
 
-			session.handleClientMessage(recorder.client, { type: 'input', data: '\n' })
-			await session.onExit
-			const increments = recorder
-				.getMessages()
-				.filter(
-					(message): message is Extract<SessionServerMessage, { type: 'output' }> =>
-						message.type === 'output' && message.seq > snapshot.outputWatermark,
-				)
-			const rebuilt = new XtermHeadless.Terminal({
-				allowProposedApi: true,
-				cols: 80,
-				rows: 24,
-				scrollback: 5000,
+			const secondJoin = session.addClient(second.client)
+			await vi.waitFor(() => expect(barrier.held).toBe(2))
+			let published = false
+			void session.onExit.then(() => {
+				published = true
 			})
-			const rebuilder = new SerializeAddon()
-			rebuilt.loadAddon(rebuilder)
-			rebuilt.write(snapshot.data + increments.map((message) => message.data).join(''))
-			await new Promise<void>((resolve) => rebuilt.write('', resolve))
-			const { serializeAddon } = session as unknown as {
-				serializeAddon: { serialize(options: object): string }
-			}
-			expect(serializeAddon.serialize({})).toContain('m-red-post')
-			expect(rebuilder.serialize()).toBe(serializeAddon.serialize({}))
+			barrier.releaseNext()
+			await firstJoin
+			await new Promise<void>((resolve) => setImmediate(resolve))
+			expect(published).toBe(false)
+			expect(second.getMessages()).toEqual([])
+
+			barrier.releaseNext()
+			await secondJoin
+			const settled = [
+				{ type: 'snapshot', data: expect.stringContaining('join-marker') },
+				{ type: 'exit', exitCode: 0 },
+			]
+			// The first join also holds the PTY's echo of the newline that ended it.
+			const frames = (recorder: ClientRecorder) =>
+				recorder.getMessages().filter((message) => message.type !== 'output')
+			expect(frames(first)).toMatchObject(settled)
+			expect(frames(second)).toMatchObject(settled)
+			expect(frames(first)).toHaveLength(2)
+			expect(frames(second)).toHaveLength(2)
+			expect(await session.onExit).toMatchObject({ exitCode: 0 })
 		} finally {
 			await session.dispose()
 		}
