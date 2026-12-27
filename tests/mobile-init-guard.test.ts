@@ -187,6 +187,34 @@ describe('mobile init attachment guard', () => {
 		expect(inputFrames(next)).toEqual([])
 	})
 
+	test('waits for overlayReady hooks when the attachment commits during setup', async () => {
+		const overlayReady = deferred()
+		const finishSetup = deferred()
+		const before = vi.fn(() => ({ data: 'registered-at-ready\r' }))
+		hooks.on('overlayReady', async () => {
+			overlayReady.resolve()
+			await finishSetup.promise
+			hooks.on('beforeSendData', before)
+		})
+		const socket = await boot()
+		await overlayReady.promise
+		startAttach(socket, 'att-a')()
+		expect(window.term?.isConnected()).toBe(true)
+		// Drain an unguarded send while setup is still explicitly held open.
+		await new Promise<void>((resolve) => setTimeout(resolve, 0))
+		expect(inputFrames(socket)).toEqual([])
+
+		finishSetup.resolve()
+		await vi.waitFor(() =>
+			expect(inputFrames(socket)).toEqual([
+				{ type: 'input', attachmentId: 'att-a', data: 'registered-at-ready\r' },
+			]),
+		)
+		expect(before).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ source: 'mobile-init', data: 'init\r' }),
+		)
+	})
+
 	test('drops initData after an async hook crosses A→B', async () => {
 		const gate = deferred()
 		const before = vi.fn(async () => {

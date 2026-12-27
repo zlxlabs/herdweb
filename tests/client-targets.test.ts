@@ -282,6 +282,21 @@ describe('client target selection and restore', () => {
 		},
 	)
 
+	test('invalid target choices leave restore blocked until a valid selection', async () => {
+		const socket = await boot({ mode: 'explicit', url: '/?target=nope' })
+		openWithTargets(socket, [target('default')])
+		for (const invalid of ['', 'not-listed']) {
+			window.term?.selectTarget?.(invalid)
+			expect(restoreOverlay()?.style.display).toBe('flex')
+			expect(restoreOverlay()?.textContent).toContain('"nope"')
+			expect(sentFrames(socket).filter((frame) => frame.type === 'attach-target')).toEqual([])
+		}
+
+		window.term?.selectTarget?.('default')
+		expect(restoreOverlay()?.style.display).toBe('none')
+		expect(lastAttach(socket)).toMatchObject({ targetId: 'default' })
+	})
+
 	test('explicit restore: reconnect without a choice stays blocked', async () => {
 		const socket = await boot({ mode: 'explicit', url: '/?target=nope' })
 		const targets = [target('default'), target('workbox')]

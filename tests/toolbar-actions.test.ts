@@ -1,5 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { withPasteEncoding } from '../src/actions/registry'
 import { defaultConfig, defineConfig } from '../src/config'
 import { createDrawer } from '../src/drawer/drawer'
 import { createHookRegistry } from '../src/hooks/registry'
@@ -26,20 +27,33 @@ afterEach(() => {
 
 describe('toolbar action behaviour', () => {
 	test.each([
-		{ bracketed: false, clipboard: 'a\r\nb\tc\nd', data: 'a\rb\tc\rd' },
+		{ bracketed: false, replacement: 'a\r\nb\tc\nd', data: 'a\rb\tc\rd' },
 		{
 			bracketed: true,
-			clipboard: 'a\r\nb\tc\x1b[201~\nd',
+			replacement: 'a\r\nb\tc\x1b[201~\x1b[20\x1b[201~1~\nd',
 			data: '\x1b[200~a\rb\tc\rd\x1b[201~',
 		},
-	])('paste mode=$bracketed preserves sticky Ctrl', async ({ bracketed, clipboard, data }) => {
-		const term = { ...mockTerminalWithSent(), isBracketedPasteActive: () => bracketed }
+	])('paste mode=$bracketed preserves sticky Ctrl', async ({ bracketed, replacement, data }) => {
+		let activeMode = !bracketed
+		const term = { ...mockTerminalWithSent(), isBracketedPasteActive: () => activeMode }
 		const hooks = createHookRegistry()
+		const clipboard = 'original\r\nclipboard'
 		const pasted: string[] = []
-		hooks.on('beforeSendData', ({ actionType, data }) => {
-			if (actionType === 'paste') pasted.push(data)
-			return undefined
+		const sentByPaste: string[] = []
+		let resumeHook!: () => void
+		const hookGate = new Promise<void>((resolve) => {
+			resumeHook = resolve
 		})
+		hooks.on('beforeSendData', async ({ actionType, data }) => {
+			if (actionType !== 'paste') return
+			pasted.push(data)
+			await hookGate
+			return { data: replacement }
+		})
+		hooks.on('afterSendData', ({ actionType, data }) => {
+			if (actionType === 'paste') sentByPaste.push(data)
+		})
+		const actionHooks = withPasteEncoding(hooks)
 		const config = defineConfig({
 			toolbar: {
 				row1: [
@@ -62,10 +76,10 @@ describe('toolbar action behaviour', () => {
 			},
 		})
 		const drawer = createDrawer(term, config.drawer.buttons, {
-			hooks,
+			hooks: actionHooks,
 			appConfig: config,
 		})
-		const { element: toolbar } = createToolbar(term, config, drawer.open, hooks)
+		const { element: toolbar } = createToolbar(term, config, drawer.open, actionHooks)
 
 		Object.defineProperty(navigator, 'clipboard', {
 			value: {
@@ -78,8 +92,12 @@ describe('toolbar action behaviour', () => {
 
 		findButtonByLabel(toolbar, 'Ctrl').click()
 		findButtonByLabel(toolbar, 'Paste').click()
+		await vi.waitFor(() => expect(pasted).toEqual([clipboard]))
+		expect(term.sent).toEqual([])
+		activeMode = bracketed
+		resumeHook()
 		await vi.waitFor(() => expect(term.sent).toEqual([data]))
-		expect(pasted).toEqual([data])
+		expect(sentByPaste).toEqual([data])
 		findButtonByLabel(toolbar, 'q').click()
 		await vi.waitFor(() => expect(term.sent).toEqual([data, '\x11']))
 	})

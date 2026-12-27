@@ -495,8 +495,8 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 	}
 
 	function selectTarget(nextTargetId: string): void {
+		if (!nextTargetId || !targets.some((target) => target.id === nextTargetId)) return
 		clearRestoreBlocked()
-		if (!targets.some((target) => target.id === nextTargetId)) return
 		if (nextTargetId === selectedTargetId && connectionStatus.state === 'synced') return
 		selectedTargetId = nextTargetId
 		notifyTargetsChange()

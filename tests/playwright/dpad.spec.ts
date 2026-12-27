@@ -172,7 +172,7 @@ os.read(0, 1)`,
 		// at the API boundary; the button, xterm mode parser, WebSocket and PTY are real.
 		await page.evaluate(() => {
 			Object.defineProperty(navigator.clipboard, 'readText', {
-				value: async () => 'a\r\nb\tc\x1b[201~\nd',
+				value: async () => 'a\r\nb\tc\x1b[201~\x1b[20\x1b[201~1~\nd',
 			})
 		})
 		await expect(page.locator('#terminal .xterm-rows')).toContainText('paste-ready')

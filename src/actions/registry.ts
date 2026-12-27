@@ -1,3 +1,4 @@
+import type { HookRegistry } from '../hooks/registry'
 import type { ButtonAction, FontConfig, XTerminal } from '../types'
 import { createAttachmentGuard, resizeTerm } from '../util/terminal'
 
@@ -138,6 +139,28 @@ interface DefaultActionDeps {
 	readonly showToast?: (message: string) => void
 }
 
+/** Encode only after all user hooks have finished editing the clipboard text. */
+export function withPasteEncoding(hooks: HookRegistry): HookRegistry {
+	return {
+		...hooks,
+		runBeforeSendData(context) {
+			const result = hooks.runBeforeSendData(context)
+			if (context.actionType !== 'paste') return result
+			return result.then((before) => {
+				if (before.blocked) return before
+				let data = before.data.replace(/\r?\n/g, '\r')
+				if (context.term.isBracketedPasteActive?.()) {
+					const end = '\x1b[201~'
+					// Removing one terminator can join fragments into another.
+					while (data.includes(end)) data = data.replaceAll(end, '')
+					data = `\x1b[200~${data}${end}`
+				}
+				return { blocked: false, data }
+			})
+		},
+	}
+}
+
 export function createDefaultActionRegistry(deps: DefaultActionDeps = {}): ActionRegistry {
 	const registry = createActionRegistry()
 	let pasteQueue: Promise<void> = Promise.resolve()
@@ -168,16 +191,8 @@ export function createDefaultActionRegistry(deps: DefaultActionDeps = {}): Actio
 				const text = await navigator.clipboard.readText()
 				if (!text) return
 				if (!isGenerationCurrent()) return
-				let data = text.replace(/\r?\n/g, '\r')
-				if (context.term.isBracketedPasteActive?.()) {
-					const end = '\x1b[201~'
-					data = `\x1b[200~${data.replaceAll(end, '')}${end}`
-				}
-				if (context.sendRawText) {
-					await context.sendRawText(data)
-					return
-				}
-				await context.sendText(data)
+				if (context.sendRawText) await context.sendRawText(text)
+				else await context.sendText(text)
 			} catch {
 				// Clipboard access may fail due to permissions or browser constraints.
 				reportPasteFailure('Paste failed — clipboard read was denied.')
