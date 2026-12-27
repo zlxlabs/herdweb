@@ -40,6 +40,18 @@ async function waitForPort(port: number, listening: boolean, timeoutMs: number):
 	throw new Error(`timed out waiting for port ${port} to be ${listening ? 'open' : 'closed'}`)
 }
 
+async function waitForEmpty<T extends { length: number }>(
+	read: () => T,
+	timeoutMs: number,
+): Promise<void> {
+	const deadline = Date.now() + timeoutMs
+	while (Date.now() < deadline) {
+		if ((await read()).length === 0) return
+		await sleep(100)
+	}
+	throw new Error(`timed out waiting for an empty list; got ${JSON.stringify(await read())}`)
+}
+
 async function reservePort(): Promise<number> {
 	const server = createServer()
 	await new Promise<void>((resolve, reject) => {
@@ -169,12 +181,13 @@ test('isolated serve dies with the caller process', async () => {
 	caller.stderr?.resume()
 	try {
 		port = await readPort(caller)
-		expect(await isPortListening(port)).toBe(true)
-		expect(isolatedServePids(port)).toHaveLength(1)
+		const servePort: number = port
+		expect(await isPortListening(servePort)).toBe(true)
+		expect(isolatedServePids(servePort)).toHaveLength(1)
 		caller.kill('SIGKILL')
-		await sleep(100)
-		await waitForPort(port, false, 10_000)
-		expect(isolatedServePids(port)).toEqual([])
+		await waitForPort(servePort, false, 10_000)
+		// The listener closes before the process finishes its graceful shutdown (#273).
+		await waitForEmpty(() => isolatedServePids(servePort), 10_000)
 	} finally {
 		caller.kill('SIGKILL')
 		if (port !== undefined) {
