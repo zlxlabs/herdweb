@@ -36,6 +36,17 @@ describe('ensureVapidKeys', () => {
 		expect(readFileSync(path, 'utf8')).toBe('{broken')
 	})
 
+	test.each(['{}', '{"publicKey":3,"privateKey":"x"}'])(
+		'rejects invalid key fields %s',
+		(contents) => {
+			stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+			const path = join(stateDir, 'vapid.json')
+			writeFileSync(path, contents)
+			expect(() => ensureVapidKeys(stateDir)).toThrow()
+			expect(readFileSync(path, 'utf8')).toBe(contents)
+		},
+	)
+
 	test('generates default subject on fresh stateDir', () => {
 		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
 		const keys = ensureVapidKeys(stateDir)
