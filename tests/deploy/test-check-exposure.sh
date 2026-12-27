@@ -7,6 +7,8 @@ SCRIPT="$ROOT/scripts/check-exposure.sh"
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 [[ -x "$SCRIPT" ]] || fail "missing executable: $SCRIPT"
 grep -F -- '--http1.1' "$SCRIPT" >/dev/null || fail 'WebSocket check must force HTTP/1.1'
+grep -F -- '--output /dev/null' "$SCRIPT" >/dev/null || fail 'WebSocket body must not be written to disk'
+if grep -Eq -- 'head -c|max-filesize|\$\{?body|\$body' "$SCRIPT"; then fail 'WebSocket check must not read the response body'; fi
 
 TEST_ROOT="$(mktemp -d)"
 SERVER_INFO="$TEST_ROOT/server.info"
@@ -55,6 +57,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def gate_403(self, body=b"FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK"):
         self.respond(403, body, **{"Content-Type": "text/html; charset=UTF-8", "cf-mitigated": "challenge"})
+
+    def truncated_403(self):
+        # Identity-gate headers but the body stops short of Content-Length.
+        self.send_response(403)
+        self.send_header("Content-Length", "100")
+        self.send_header("cf-mitigated", "challenge")
+        self.end_headers()
+        self.wfile.write(b"FAKE_TRUNCATED_BODY_SHOULD_NOT_LEAK")
+        self.close_connection = True
 
     def chunked_403(self, body, **headers):
         self.send_response(403)
@@ -115,6 +126,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if mode == "cf-access-403":
             self.respond(403, b"denied", **{"Content-Type": "text/plain; charset=UTF-8", "CF-Access-Domain": "example.com"})
             return
+        if mode == "truncated-403":
+            self.truncated_403()
+            return
         if mode == "keyword-gate":
             self.respond(403, b"<html>Cloudflare Access login required</html>", **{"Content-Type": "text/html; charset=UTF-8"})
             return
@@ -165,6 +179,10 @@ run_check() {
   [[ "$output" != *FAKE_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked homepage body"
   [[ "$output" != *FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked protected body"
   [[ "$output" != *FAKE_HUGE_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked huge body"
+  [[ "$output" != *FAKE_TRUNCATED_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked truncated body"
+  if [[ "$label" == truncated-403 ]]; then
+    [[ "$output" == *'响应不完整'* ]] || fail 'truncated-403 did not report the incomplete response'
+  fi
   [[ "$output" != *STDERR_GENERIC_403_SHOULD_NOT_LEAK* ]] || fail "$label leaked generic 403 body"
   [[ "$output" != *'Cloudflare Access'* ]] || fail "$label leaked gate page body"
   if [[ "$output" == *'FAIL: WebSocket 未受保护'* ]]; then
@@ -179,18 +197,18 @@ run_check() {
     [[ "$output" != *'FAIL: WebSocket 未受保护（status=101；http1.1=true）'* ]] || fail "$label did not distinguish the two probes"
   fi
   if [[ "$label" == protected || "$label" == www-auth-403 || "$label" == proxy-auth-403 \
-    || "$label" == cf-access-403 || "$label" == keyword-gate || "$label" == chunked-huge-gate ]]; then
+    || "$label" == cf-access-403 || "$label" == chunked-huge-gate ]]; then
     [[ "$output" == *'PASS: 协议假阴性护栏 http1.1=403 default=403'* ]] || fail "$label did not report the protocol guard PASS"
   fi
-  if [[ "$label" == opaque-403 || "$label" == html-403 || "$label" == chunked-late-keyword ]]; then
-    [[ "$output" == *'无前置身份门特征头或身份门页面关键词'* ]] || fail "$label did not explain missing gate evidence"
+  if [[ "$label" == opaque-403 || "$label" == html-403 || "$label" == keyword-gate || "$label" == chunked-late-keyword ]]; then
+    [[ "$output" == *'无前置身份门特征头'* && "$output" == *'反代重写了 Host/Origin'* ]] || fail "$label did not explain missing gate evidence"
     [[ "$output" != *'PASS: 协议假阴性护栏'* ]] || fail "$label treated a non-gate 403 as a PASS"
   fi
   if [[ "$label" == opaque-403 ]]; then
     [[ "$output" != *'Access denied'* ]] || fail 'opaque-403 leaked the WebSocket response body'
   fi
   if [[ "$label" == origin-rewrite ]]; then
-    [[ "$output" == *'可能是反代重写了 Host/Origin'* ]] || fail 'origin-rewrite did not explain the suspicious 403'
+    [[ "$output" == *'反代重写了 Host/Origin'* ]] || fail 'origin-rewrite did not explain the suspicious 403'
     [[ "$output" != *'PASS: 协议假阴性护栏'* ]] || fail 'origin-rewrite treated an upstream 403 as an access gate'
     [[ "$output" != *Forbidden* ]] || fail 'origin-rewrite leaked the WebSocket response body'
   fi
@@ -216,9 +234,10 @@ start_server html-403; run_check html-403 2; stop_server
 start_server www-auth-403; run_check www-auth-403 0; stop_server
 start_server proxy-auth-403; run_check proxy-auth-403 0; stop_server
 start_server cf-access-403; run_check cf-access-403 0; stop_server
-start_server keyword-gate; run_check keyword-gate 0; stop_server
+start_server keyword-gate; run_check keyword-gate 2; stop_server
 start_server chunked-huge-gate; run_check chunked-huge-gate 0; stop_server
 start_server chunked-late-keyword; run_check chunked-late-keyword 2; stop_server
+start_server truncated-403; run_check truncated-403 2; stop_server
 start_server protected
 run_check protected 0
 run_check protected 0 "http://127.0.0.1:$SERVER_PORT"
@@ -231,4 +250,4 @@ PY_PORT
 set_server_url unreachable
 run_check unreachable 2
 run_check unreachable 2 "http://127.0.0.1:$SERVER_PORT"
-printf 'PASS: exposure check covers hostname and IPv4 endpoints, protocol disagreement, strict 403 gates, and bounded bodies\n'
+printf 'PASS: exposure check covers hostname and IPv4 endpoints, protocol disagreement, strict 403 gate headers, and discarded bodies\n'
