@@ -624,7 +624,7 @@ describe('mic-controller tap-to-toggle state machine', () => {
 		},
 	)
 
-	test('audio interruption keeps the composer visible with or without text', async () => {
+	test('audio interruption keeps the composer visible with text', async () => {
 		const withPartial = createHarness()
 		await startRecording(withPartial)
 		withPartial.engine.emitPartial('keep interrupted text')
@@ -636,7 +636,9 @@ describe('mic-controller tap-to-toggle state machine', () => {
 		expect(withPartial.controller.preview.input.readOnly).toBe(false)
 		expect(withPartial.controller.preview.message.textContent).toContain('interrupted')
 		withPartial.controller.dispose()
+	})
 
+	test('audio interruption keeps the composer visible without text', async () => {
 		const withoutPartial = createHarness()
 		await startRecording(withoutPartial)
 		withoutPartial.engine.emitError('audio-interrupted')
