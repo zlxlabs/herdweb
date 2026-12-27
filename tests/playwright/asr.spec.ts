@@ -62,12 +62,12 @@ test.describe('Voice composer tap-to-toggle input', () => {
 			})
 		})
 
+		await page.goto(serve.url)
+		await expect.poll(() => page.evaluate(() => window.term?.isConnected())).toBe(true)
 		for (let attempt = 0; attempt < 5; attempt++) {
 			currentText = `printf '\\x4f\\x55\\x54\\x50\\x55\\x54-${attempt}\\n'`
 			const outputMarker = `OUTPUT-${attempt}`
 			expect(currentText).not.toContain(outputMarker)
-			await page.goto(serve.url)
-			await page.waitForSelector('#wt-toolbar [data-herdweb-action="voice-input"]')
 			const entry = page.locator('[data-herdweb-action="voice-input"]')
 			await expect(entry).toBeVisible()
 			await expect(entry).toHaveAttribute('aria-label', 'Voice composer')
@@ -101,8 +101,8 @@ test.describe('Voice composer tap-to-toggle input', () => {
 
 			const mic = composer.locator('[data-herdweb-control="composer-mic"]')
 			await mic.click()
-			await page.waitForTimeout(450)
 			await expect(mic).toHaveAttribute('data-mic-state', 'recording')
+			await expect(composer.locator('textarea')).toHaveValue('partial')
 			await expect(composer.locator('textarea')).toHaveAttribute('readonly', '')
 			if (attempt === 0) await page.screenshot({ path: 'test-results/voice-recording.png' })
 
@@ -122,6 +122,7 @@ test.describe('Voice composer tap-to-toggle input', () => {
 			await expect(composer.locator('textarea')).toHaveValue('')
 			await expect(page.locator('body')).toHaveClass(/wt-composer-open/)
 			await expect(page.locator('#wt-toolbar')).toBeHidden()
+			await composer.getByRole('button', { name: 'Close voice composer' }).click()
 		}
 		expect(asrFrames.some((frame) => ((frame[1] ?? 0) & 0x0f) === 3)).toBe(true)
 		expect(frameCounts.fullRequest).toBeGreaterThanOrEqual(5)
