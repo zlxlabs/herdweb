@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import webpush from 'web-push'
@@ -8,7 +9,8 @@ const VAPID_FILE = 'vapid.json'
 const SUBSCRIPTIONS_FILE = 'push-subscriptions.json'
 const VAPID_PUBLIC_KEY_BYTES = 65
 const VAPID_PRIVATE_KEY_BYTES = 32
-const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/
+const BASE64URL_PATTERN = /^([A-Za-z0-9_-]+)(={0,2})$/
+const VAPID_CURVE = 'prime256v1'
 
 /** Apple-valid default — format-legal mailto contact (not a reserved TLD like localhost). */
 export const DEFAULT_VAPID_SUBJECT = 'mailto:admin@example.com'
@@ -41,23 +43,38 @@ function isNonEmptyString(value: unknown): value is string {
 	return typeof value === 'string' && value.length > 0
 }
 
-function isBase64UrlKey(value: string, byteLength: number): boolean {
-	if (!BASE64URL_PATTERN.test(value)) return false
-	const decoded = Buffer.from(value, 'base64url')
-	return decoded.length === byteLength && decoded.toString('base64url') === value
+function decodeBase64UrlKey(value: string, byteLength: number): Buffer | undefined {
+	const match = BASE64URL_PATTERN.exec(value)
+	const body = match?.[1]
+	if (body === undefined) return undefined
+	const decoded = Buffer.from(body, 'base64url')
+	if (decoded.length !== byteLength) return undefined
+	if (decoded.toString('base64url') !== body) return undefined
+	return decoded
 }
 
-/** A VAPID public key is an uncompressed P-256 point encoded as base64url. */
-function isVapidPublicKey(value: unknown): value is string {
-	return (
-		typeof value === 'string' &&
-		isBase64UrlKey(value, VAPID_PUBLIC_KEY_BYTES) &&
-		Buffer.from(value, 'base64url')[0] === 0x04
-	)
-}
-
-function isVapidPrivateKey(value: unknown): value is string {
-	return typeof value === 'string' && isBase64UrlKey(value, VAPID_PRIVATE_KEY_BYTES)
+/**
+ * Decode and cross-check a VAPID keypair: the private scalar on prime256v1 must
+ * derive exactly the stored uncompressed public point (length, charset, scalar
+ * range and pair match are all enforced here).
+ */
+function validVapidPair(
+	publicKey: unknown,
+	privateKey: unknown,
+): { readonly publicKey: string; readonly privateKey: string } | undefined {
+	if (typeof publicKey !== 'string' || typeof privateKey !== 'string') return undefined
+	const publicBytes = decodeBase64UrlKey(publicKey, VAPID_PUBLIC_KEY_BYTES)
+	const privateBytes = decodeBase64UrlKey(privateKey, VAPID_PRIVATE_KEY_BYTES)
+	if (publicBytes === undefined || privateBytes === undefined) return undefined
+	if (publicBytes[0] !== 0x04) return undefined
+	try {
+		const ecdh = createECDH(VAPID_CURVE)
+		ecdh.setPrivateKey(privateBytes)
+		if (!ecdh.getPublicKey().equals(publicBytes)) return undefined
+	} catch {
+		return undefined
+	}
+	return { publicKey, privateKey }
 }
 
 function isEnoent(error: unknown): boolean {
@@ -80,13 +97,12 @@ function readStoredVapid(path: string): StoredVapid | undefined {
 	}
 	if (!isRecord(parsed)) throw new Error(`Invalid VAPID file ${path}`)
 	const { publicKey, privateKey, subject } = parsed
-	if (!isVapidPublicKey(publicKey) || !isVapidPrivateKey(privateKey)) {
-		throw new Error(`Invalid VAPID file ${path}`)
-	}
+	const pair = validVapidPair(publicKey, privateKey)
+	if (pair === undefined) throw new Error(`Invalid VAPID file ${path}`)
 	if (subject !== undefined && !isNonEmptyString(subject)) {
 		throw new Error(`Invalid VAPID file ${path}`)
 	}
-	return subject === undefined ? { publicKey, privateKey } : { publicKey, privateKey, subject }
+	return subject === undefined ? pair : { ...pair, subject }
 }
 
 /** Ensure VAPID keys exist on disk; config override wins for keypair rotation; subject follows config. */
@@ -96,9 +112,15 @@ export function ensureVapidKeys(stateDir: string, override?: VapidConfig): Vapid
 	const existing = readStoredVapid(path)
 
 	if (override?.publicKey && override?.privateKey) {
+		const pair = validVapidPair(override.publicKey, override.privateKey)
+		if (pair === undefined) {
+			throw new Error(
+				'Invalid VAPID override: public and private keys must be a matching prime256v1 pair',
+			)
+		}
 		const keys: VapidKeys = {
-			publicKey: override.publicKey,
-			privateKey: override.privateKey,
+			publicKey: pair.publicKey,
+			privateKey: pair.privateKey,
 			subject: override.subject ?? DEFAULT_VAPID_SUBJECT,
 		}
 		writeJsonFileAtomic(path, keys, 0o600)

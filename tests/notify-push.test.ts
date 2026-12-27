@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -49,6 +49,14 @@ describe('ensureVapidKeys', () => {
 			publicKey: webpush.generateVAPIDKeys().publicKey,
 			privateKey: Buffer.alloc(31, 1).toString('base64url'),
 		}),
+		JSON.stringify({
+			publicKey: webpush.generateVAPIDKeys().publicKey,
+			privateKey: webpush.generateVAPIDKeys().privateKey,
+		}),
+		JSON.stringify({
+			publicKey: webpush.generateVAPIDKeys().publicKey,
+			privateKey: Buffer.alloc(32).toString('base64url'),
+		}),
 		JSON.stringify({ ...webpush.generateVAPIDKeys(), subject: '' }),
 	])('rejects invalid key fields %s', (contents) => {
 		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
@@ -56,6 +64,59 @@ describe('ensureVapidKeys', () => {
 		writeFileSync(path, contents)
 		expect(() => ensureVapidKeys(stateDir)).toThrow()
 		expect(readFileSync(path, 'utf8')).toBe(contents)
+	})
+
+	test('accepts stored keypair with base64url padding', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		const generated = webpush.generateVAPIDKeys()
+		const padded = {
+			publicKey: `${generated.publicKey}=`,
+			privateKey: `${generated.privateKey}=`,
+			subject: 'mailto:padded@mydomain.com',
+		}
+		writeFileSync(path, JSON.stringify(padded), { mode: 0o600 })
+		const keys = ensureVapidKeys(stateDir)
+		expect(keys.publicKey).toBe(padded.publicKey)
+		expect(keys.privateKey).toBe(padded.privateKey)
+		expect(keys.subject).toBe('mailto:padded@mydomain.com')
+	})
+
+	test('rejects mismatched override keypair without overwriting stored file', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		const stored = webpush.generateVAPIDKeys()
+		const original = JSON.stringify({ ...stored, subject: 'mailto:keep@mydomain.com' })
+		writeFileSync(path, original, { mode: 0o600 })
+		const other = webpush.generateVAPIDKeys()
+		expect(() =>
+			ensureVapidKeys(stateDir, {
+				publicKey: stored.publicKey,
+				privateKey: other.privateKey,
+			}),
+		).toThrow()
+		expect(readFileSync(path, 'utf8')).toBe(original)
+	})
+
+	test('rejects invalid override keypair on fresh stateDir without writing', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		expect(() =>
+			ensureVapidKeys(stateDir, { publicKey: 'not-a-key', privateKey: 'not-a-key' }),
+		).toThrow()
+		expect(existsSync(path)).toBe(false)
+	})
+
+	test('accepts valid override keypair and persists it', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		const generated = webpush.generateVAPIDKeys()
+		const keys = ensureVapidKeys(stateDir, {
+			...generated,
+			subject: 'mailto:rotate@mydomain.com',
+		})
+		expect(keys).toEqual({ ...generated, subject: 'mailto:rotate@mydomain.com' })
+		expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(keys)
 	})
 
 	test('generates default subject on fresh stateDir', () => {
