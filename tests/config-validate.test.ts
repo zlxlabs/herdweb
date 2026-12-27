@@ -622,7 +622,9 @@ describe('assertValidResolvedConfig', () => {
 		const targets = [{ id: 'default', name: 'Default', command: ['sh'] }]
 		expect(() => assertValidConfigOverrides({ targets })).not.toThrow()
 		expect(() => assertValidResolvedConfig(defineConfig({ targets }))).toThrow()
-		expect(() => assertValidResolvedConfig(defineConfig({ targets, defaultTargetId: 'default' }))).not.toThrow()
+		expect(() =>
+			assertValidResolvedConfig(defineConfig({ targets, defaultTargetId: 'default' })),
+		).not.toThrow()
 	})
 	test('accepts defaultConfig', () => {
 		expect(() => assertValidResolvedConfig(defaultConfig)).not.toThrow()
