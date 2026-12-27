@@ -2,6 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { serve } from '@hono/node-server'
 import { Hono } from 'hono'
 import { afterEach, expect, test, vi } from 'vitest'
 import { sendNotifyChannels } from '../src/notify/channels'
@@ -77,13 +78,11 @@ test('wecom body read failure is failed', async () => {
 	const log = vi.spyOn(console, 'log').mockImplementation(() => {})
 	vi.stubGlobal(
 		'fetch',
-		vi
-			.fn()
-			.mockResolvedValue({
-				ok: true,
-				status: 200,
-				text: () => Promise.reject(new Error('read failed')),
-			}),
+		vi.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+			text: () => Promise.reject(new Error('read failed')),
+		}),
 	)
 	await sendNotifyChannels([{ type: 'wecom', url: 'https://wecom.example' }], event)
 	expect(log.mock.calls.flat().join(' ')).toContain('failed')
@@ -100,6 +99,7 @@ test('API event delivers projected push and full markdown to WeCom', async () =>
 	])
 	const sendPush = vi.fn().mockResolvedValue({})
 	let wecomBody = ''
+	const realFetch = globalThis.fetch
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (request: Request) => {
@@ -126,6 +126,11 @@ test('API event delivers projected push and full markdown to WeCom', async () =>
 		withSecurityHeaders: (response) => response,
 		isAllowedOrigin: () => true,
 	})
+	const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
+		const listener = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 }, () =>
+			resolve(listener),
+		)
+	})
 	const markdown = 'x'.repeat(4096)
 	const body = JSON.stringify({
 		...event,
@@ -136,7 +141,12 @@ test('API event delivers projected push and full markdown to WeCom', async () =>
 		contentMarkdown: markdown,
 	})
 	try {
-		expect((await app.request('/api/events', { method: 'POST', body })).status).toBe(202)
+		const address = server.address()
+		if (!address || typeof address === 'string') throw new Error('expected socket')
+		expect(
+			(await realFetch(`http://127.0.0.1:${address.port}/api/events`, { method: 'POST', body }))
+				.status,
+		).toBe(202)
 		await service.awaitInFlight(1000)
 		expect(sendPush).toHaveBeenCalledTimes(1)
 		const payload = String(sendPush.mock.calls[0]?.[1])
@@ -153,6 +163,7 @@ test('API event delivers projected push and full markdown to WeCom', async () =>
 		})
 		expect(JSON.parse(wecomBody).markdown_v2.content).toBe(markdown)
 	} finally {
+		server.close()
 		service.dispose()
 		rmSync(dir, { recursive: true, force: true })
 	}
