@@ -20,14 +20,14 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$TMP_DIR"' EXIT
 HOME_BODY="${TMP_DIR}/home.body"
 WS_KEY='dGhlIHNhbXBsZSBub25jZQ=='
-# Bound /ws response bodies so an oversized reply cannot fill the temp directory.
+# Hard-truncate /ws response bodies so an oversized reply cannot fill the temp directory.
 WS_BODY_LIMIT=4096
-# curl exit 63 means the response exceeded WS_BODY_LIMIT; headers are still usable.
-CURL_FILESIZE_EXCEEDED=63
 EXPOSED=0
 UNKNOWN=0
 WS_BODY=''
 WS_BODY_BYTES=0
+WS_CURL_RC=0
+WS_HEAD_RC=0
 
 curl_home() {
   curl --disable --silent --output "$HOME_BODY" --write-out '%{http_code}' \
@@ -56,14 +56,34 @@ check_homepage() {
   esac
 }
 
-ws_curl() {
+ws_fetch() {
   local force_http11="$1" body="$2" headers="$3"
-  local -a args=(--disable --silent --max-filesize "$WS_BODY_LIMIT"
-    --output "$body" --dump-header "$headers" --write-out '%{http_code}'
+  local -a args=(--disable --silent --dump-header "$headers"
     --connect-timeout 5 --max-time 15 -H 'Connection: Upgrade' -H 'Upgrade: websocket'
     -H 'Sec-WebSocket-Version: 13' -H "Sec-WebSocket-Key: ${WS_KEY}" -H "Origin: ${ORIGIN}")
   [[ "$force_http11" == true ]] && args+=(--http1.1)
-  curl "${args[@]}" "$BASE_URL/ws" 2>/dev/null
+  rm -f -- "$body" "$headers"
+  # head closes the pipe after WS_BODY_LIMIT bytes; curl's resulting exit
+  # (23/141/18) is expected, and classification uses the status line plus the
+  # bounded body.
+  set +e
+  curl "${args[@]}" "$BASE_URL/ws" 2>/dev/null | head -c "$WS_BODY_LIMIT" > "$body"
+  local -a pipe_status=("${PIPESTATUS[@]}")
+  set -e
+  WS_CURL_RC="${pipe_status[0]:-0}"
+  WS_HEAD_RC="${pipe_status[1]:-0}"
+}
+
+ws_status_from_headers() {
+  local headers="$1" line status=''
+  [[ -f "$headers" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ ^HTTP/[0-9.]+[[:space:]]+([0-9]{3}) ]]; then
+      status="${BASH_REMATCH[1]}"
+    fi
+  done < "$headers"
+  printf '%s' "$status"
 }
 
 load_ws_body() {
@@ -79,62 +99,50 @@ load_ws_body() {
 }
 
 ws_has_header() {
-  local headers="$1" name="$2"
-  [[ -f "$headers" ]] && grep -aiq "^${name}:" "$headers"
+  local headers="$1" pattern="$2"
+  [[ -f "$headers" ]] && grep -aiqE "^${pattern}" "$headers"
 }
 
-ws_content_type() {
-  local headers="$1" value
-  [[ -f "$headers" ]] || return 0
-  value="$(grep -ai '^content-type:' "$headers" | tail -n 1 | cut -d: -f2-)" || return 0
-  value="${value//$'\r'/}"
-  value="${value,,}"
-  printf '%s' "${value#"${value%%[![:space:]]*}"}"
+ws_body_has_gate_keyword() {
+  local body="$1"
+  [[ -f "$body" ]] && grep -aEiq 'cloudflare access|cf-access|zero trust|access login|one-time pin|email verification' "$body"
 }
 
 check_ws_403() {
-  local force_http11="$1" body="$2" headers="$3" content_type
-  load_ws_body "$body"
-  # Positive evidence that a front identity gate rejected the request.
-  if ws_has_header "$headers" 'cf-mitigated' \
-    || ws_has_header "$headers" 'www-authenticate' \
-    || ws_has_header "$headers" 'proxy-authenticate'; then
+  local force_http11="$1" body="$2" headers="$3"
+  # Strict positive evidence that a front identity gate rejected the request.
+  if ws_has_header "$headers" 'cf-mitigated:' \
+    || ws_has_header "$headers" 'www-authenticate:' \
+    || ws_has_header "$headers" 'proxy-authenticate:' \
+    || ws_has_header "$headers" 'cf-access-' \
+    || ws_body_has_gate_keyword "$body"; then
     blocked=$((blocked + 1))
     return
   fi
-  content_type="$(ws_content_type "$headers")"
-  if [[ "$content_type" == text/plain* ]]; then
-    if [[ "$WS_BODY_BYTES" -eq 9 && "$WS_BODY" == Forbidden ]]; then
-      printf 'FAIL: WebSocket 无法判定（status=403；http1.1=%s）：text/plain 响应体符合 herdweb 的 Origin 拒绝，可能是反代重写了 Host/Origin；无法证明前置身份门生效\n' "$force_http11"
-    else
-      printf 'FAIL: WebSocket 无法判定（status=403；http1.1=%s）：纯文本响应且无前置身份门特征（cf-mitigated/www-authenticate），可能来自应用层拒绝\n' "$force_http11"
-    fi
-    UNKNOWN=1
-  elif [[ -z "$content_type" ]]; then
-    printf 'FAIL: WebSocket 无法判定（status=403；http1.1=%s）：缺少 Content-Type 且无前置身份门特征，无法证明来自前置身份门\n' "$force_http11"
-    UNKNOWN=1
+  load_ws_body "$body"
+  if [[ "$WS_BODY_BYTES" -eq 9 && "$WS_BODY" == Forbidden ]]; then
+    printf 'FAIL: WebSocket 无法判定（status=403；http1.1=%s）：响应体符合 herdweb 的 Origin 拒绝，可能是反代重写了 Host/Origin；无法证明前置身份门生效\n' "$force_http11"
   else
-    # Non-plain-text denial (for example an HTML gate page) is gate evidence.
-    blocked=$((blocked + 1))
+    printf 'FAIL: WebSocket 无法判定（status=403；http1.1=%s）：响应无前置身份门特征头或身份门页面关键词（可能是应用层拒绝或通用错误页）\n' "$force_http11"
   fi
+  UNKNOWN=1
 }
 
 check_websocket() {
-  local force_http11 body headers status rc blocked=0
+  local force_http11 body headers status blocked=0
   local -a statuses=()
   for force_http11 in true false; do
     body="$TMP_DIR/ws-$force_http11.body"
     headers="$TMP_DIR/ws-$force_http11.headers"
-    rc=0
-    status="$(ws_curl "$force_http11" "$body" "$headers")" || rc=$?
-    statuses+=("$status")
-    # curl may time out after an upgrade, but the observed 101 proves exposure.
-    if [[ "$status" == 101 ]]; then
+    ws_fetch "$force_http11" "$body" "$headers"
+    status="$(ws_status_from_headers "$headers")"
+    statuses+=("${status:-none}")
+    if [[ -z "$status" ]]; then
+      printf 'FAIL: WebSocket 无法判定（网络错误或无合法状态行；curl_rc=%s head_rc=%s；http1.1=%s）\n' "$WS_CURL_RC" "$WS_HEAD_RC" "$force_http11"
+      UNKNOWN=1
+    elif [[ "$status" == 101 ]]; then
       printf 'FAIL: WebSocket 未受保护（status=%s；http1.1=%s）\n' "$status" "$force_http11"
       EXPOSED=1
-    elif (( rc != 0 && rc != CURL_FILESIZE_EXCEEDED )); then
-      printf 'FAIL: WebSocket 无法判定（网络错误；http1.1=%s）\n' "$force_http11"
-      UNKNOWN=1
     elif [[ "$status" == 403 ]]; then
       check_ws_403 "$force_http11" "$body" "$headers"
     else

@@ -56,6 +56,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def gate_403(self, body=b"FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK"):
         self.respond(403, body, **{"Content-Type": "text/html; charset=UTF-8", "cf-mitigated": "challenge"})
 
+    def chunked_403(self, body, **headers):
+        self.send_response(403)
+        self.send_header("Transfer-Encoding", "chunked")
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+        payload = ("%x\r\n" % len(body)).encode() + body + b"\r\n0\r\n\r\n"
+        try:
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
+
     def do_GET(self):
         if self.path == base_path + "/":
             if mode == "exposed":
@@ -87,19 +100,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if mode == "protected" or (mode == "default-only" and force_http11):
             self.gate_403()
             return
-        if mode == "html-gate":
-            self.respond(403, b"FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK", **{"Content-Type": "text/html; charset=UTF-8"})
+        if mode == "html-403":
+            self.respond(403, b"<html>STDERR_GENERIC_403_SHOULD_NOT_LEAK</html>", **{"Content-Type": "text/html; charset=UTF-8"})
             return
         if mode == "opaque-403":
             self.respond(403, b"Access denied", **{"Content-Type": "text/plain; charset=UTF-8"})
             return
-        if mode == "huge-gate":
-            self.send_response(403)
-            self.send_header("Content-Length", "100000000")
-            self.send_header("Content-Type", "text/html; charset=UTF-8")
-            self.send_header("cf-mitigated", "challenge")
-            self.end_headers()
-            self.close_connection = True
+        if mode == "www-auth-403":
+            self.respond(403, b"denied", **{"Content-Type": "text/plain; charset=UTF-8", "WWW-Authenticate": 'Basic realm="gate"'})
+            return
+        if mode == "proxy-auth-403":
+            self.respond(403, b"denied", **{"Content-Type": "text/plain; charset=UTF-8", "Proxy-Authenticate": 'Basic realm="gate"'})
+            return
+        if mode == "cf-access-403":
+            self.respond(403, b"denied", **{"Content-Type": "text/plain; charset=UTF-8", "CF-Access-Domain": "example.com"})
+            return
+        if mode == "keyword-gate":
+            self.respond(403, b"<html>Cloudflare Access login required</html>", **{"Content-Type": "text/html; charset=UTF-8"})
+            return
+        if mode == "chunked-huge-gate":
+            self.chunked_403(
+                b"FAKE_HUGE_BODY_SHOULD_NOT_LEAK" + b"A" * 200000,
+                **{"Content-Type": "text/html; charset=UTF-8", "cf-mitigated": "challenge"},
+            )
+            return
+        if mode == "chunked-late-keyword":
+            self.chunked_403(
+                b"A" * 4096 + b"Cloudflare Access",
+                **{"Content-Type": "text/html; charset=UTF-8"},
+            )
             return
         if self.headers.get("Upgrade") != "websocket" or self.headers.get("Sec-WebSocket-Version") != "13":
             self.respond(400)
@@ -135,6 +164,9 @@ run_check() {
   [[ "$rc" -eq "$expected_rc" ]] || fail "$label $url expected rc=$expected_rc, got rc=$rc"
   [[ "$output" != *FAKE_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked homepage body"
   [[ "$output" != *FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked protected body"
+  [[ "$output" != *FAKE_HUGE_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked huge body"
+  [[ "$output" != *STDERR_GENERIC_403_SHOULD_NOT_LEAK* ]] || fail "$label leaked generic 403 body"
+  [[ "$output" != *'Cloudflare Access'* ]] || fail "$label leaked gate page body"
   if [[ "$output" == *'FAIL: WebSocket 未受保护'* ]]; then
     [[ "$output" != *'PASS: 协议假阴性护栏'* ]] || fail "$label reported a protocol guard PASS after a WebSocket FAIL"
   fi
@@ -146,12 +178,15 @@ run_check() {
     [[ "$output" == *'FAIL: WebSocket 未受保护（status=101；http1.1=false）'* ]] || fail "$label missed the default protocol upgrade"
     [[ "$output" != *'FAIL: WebSocket 未受保护（status=101；http1.1=true）'* ]] || fail "$label did not distinguish the two probes"
   fi
-  if [[ "$label" == protected || "$label" == html-gate || "$label" == huge-gate ]]; then
+  if [[ "$label" == protected || "$label" == www-auth-403 || "$label" == proxy-auth-403 \
+    || "$label" == cf-access-403 || "$label" == keyword-gate || "$label" == chunked-huge-gate ]]; then
     [[ "$output" == *'PASS: 协议假阴性护栏 http1.1=403 default=403'* ]] || fail "$label did not report the protocol guard PASS"
   fi
+  if [[ "$label" == opaque-403 || "$label" == html-403 || "$label" == chunked-late-keyword ]]; then
+    [[ "$output" == *'无前置身份门特征头或身份门页面关键词'* ]] || fail "$label did not explain missing gate evidence"
+    [[ "$output" != *'PASS: 协议假阴性护栏'* ]] || fail "$label treated a non-gate 403 as a PASS"
+  fi
   if [[ "$label" == opaque-403 ]]; then
-    [[ "$output" == *'纯文本响应且无前置身份门特征'* ]] || fail 'opaque-403 did not explain missing gate evidence'
-    [[ "$output" != *'PASS: 协议假阴性护栏'* ]] || fail 'opaque-403 treated a plain 403 as a gate PASS'
     [[ "$output" != *'Access denied'* ]] || fail 'opaque-403 leaked the WebSocket response body'
   fi
   if [[ "$label" == origin-rewrite ]]; then
@@ -177,8 +212,13 @@ start_server http11-disconnected; run_check http11-disconnected 1; stop_server
 start_server ws-not-found; run_check ws-not-found 2; stop_server
 start_server origin-rewrite; run_check origin-rewrite 2; stop_server
 start_server opaque-403; run_check opaque-403 2; stop_server
-start_server html-gate; run_check html-gate 0; stop_server
-start_server huge-gate; run_check huge-gate 0; stop_server
+start_server html-403; run_check html-403 2; stop_server
+start_server www-auth-403; run_check www-auth-403 0; stop_server
+start_server proxy-auth-403; run_check proxy-auth-403 0; stop_server
+start_server cf-access-403; run_check cf-access-403 0; stop_server
+start_server keyword-gate; run_check keyword-gate 0; stop_server
+start_server chunked-huge-gate; run_check chunked-huge-gate 0; stop_server
+start_server chunked-late-keyword; run_check chunked-late-keyword 2; stop_server
 start_server protected
 run_check protected 0
 run_check protected 0 "http://127.0.0.1:$SERVER_PORT"
@@ -191,4 +231,4 @@ PY_PORT
 set_server_url unreachable
 run_check unreachable 2
 run_check unreachable 2 "http://127.0.0.1:$SERVER_PORT"
-printf 'PASS: exposure check covers hostname and IPv4 endpoints, protocol disagreement, and upstream Origin rejection\n'
+printf 'PASS: exposure check covers hostname and IPv4 endpoints, protocol disagreement, strict 403 gates, and bounded bodies\n'
