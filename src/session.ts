@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { SerializeAddon } from '@xterm/addon-serialize'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import XtermHeadless from '@xterm/headless'
-import { type IPty, spawnPty } from './pty'
+import { type IPty, isClosedPtyError, spawnPty } from './pty'
 import {
 	type InputRejectedReason,
 	type SnapshotMessage,
@@ -89,15 +89,6 @@ export function buildSessionEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv
 		),
 	)
 	return { ...rest, TERM: 'xterm-256color' }
-}
-
-function isClosedPtyError(error: unknown): boolean {
-	if (!(error instanceof Error)) return false
-	if ('code' in error && (error.code === 'EBADF' || error.code === 'ESRCH' || error.code === 'EIO')) {
-		return true
-	}
-	// node-pty's native resize error has no code property.
-	return /^ioctl\(2\) failed, (EBADF|ESRCH)$/.test(error.message)
 }
 
 interface ActivityRecord {

@@ -1,12 +1,24 @@
 import { writeSync } from 'node:fs'
 import { ReadStream } from 'node:tty'
-import { type IPty as NodePty, type IPtyForkOptions, spawn } from 'node-pty'
+import { type IPtyForkOptions, type IPty as NodePty, spawn } from 'node-pty'
 import { ensureNodePtySpawnHelperExecutable } from './util/spawn-helper'
 
 export type IPty = Pick<
 	NodePty,
 	'pid' | 'cols' | 'rows' | 'write' | 'resize' | 'onData' | 'onExit' | 'pause' | 'resume' | 'kill'
 >
+
+export function isClosedPtyError(error: unknown): boolean {
+	if (!(error instanceof Error)) return false
+	if (
+		'code' in error &&
+		(error.code === 'EBADF' || error.code === 'ESRCH' || error.code === 'EIO')
+	) {
+		return true
+	}
+	// node-pty's native resize error has no code property.
+	return /^ioctl\(2\) failed, (EBADF|ESRCH)$/.test(error.message)
+}
 
 export function spawnPty(file: string, args: readonly string[], options: IPtyForkOptions): IPty {
 	ensureNodePtySpawnHelperExecutable()
@@ -51,24 +63,26 @@ export function spawnPty(file: string, args: readonly string[], options: IPtyFor
 			discardWrites()
 			return
 		}
-		let written = 0
+		let written: number
 		try {
 			written = writeSync(fd, chunk)
 		} catch (error) {
 			const code = error instanceof Error && 'code' in error ? error.code : undefined
-			if (code !== 'EAGAIN') {
-				discardWrites()
-				if (!deferred) throw error
-				if (code !== 'EBADF' && code !== 'EIO' && code !== 'ESRCH') {
-					console.error('herdweb: PTY-WRITE-ERROR', JSON.stringify({ pid: pty.pid, code }))
-				}
+			if (code === 'EAGAIN') {
+				// Wait for the foreground app to make room without spinning.
+				scheduled = setTimeout(drainWrites, 4, true)
 				return
 			}
+			discardWrites()
+			if (!deferred) throw error
+			if (!isClosedPtyError(error)) {
+				console.error('herdweb: PTY-WRITE-ERROR', JSON.stringify({ pid: pty.pid, code }))
+			}
+			return
 		}
 		if (written === chunk.length) pending.shift()
-		else if (written > 0) pending[0] = chunk.subarray(written)
-		// Yield between partial writes. When the kernel has no room, wait a
-		// few milliseconds instead of spinning until the foreground app reads.
+		else pending[0] = chunk.subarray(written)
+		// Yield between partial writes so input cannot starve reads or shutdown.
 		if (pending.length > 0) scheduled = setTimeout(drainWrites, written === 0 ? 4 : 0, true)
 	}
 
