@@ -13,7 +13,7 @@ import {
 import { createServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, test } from 'vitest'
 
@@ -162,8 +162,20 @@ describe('plugin info entries', () => {
 		expect(unit).toContain(`Environment=HERDR_PLUGIN_ROOT=${repo}`)
 		expect(unit).toMatch(/^ExecStart=\//m)
 		expect(unit).toContain('scripts/plugin/serve.mjs')
+		const prodUnit = readFileSync(join(repo, 'systemd/herdweb.service'), 'utf8')
+		for (const line of ['StartLimitIntervalSec=60', 'StartLimitBurst=8']) {
+			expect(prodUnit.split('\n')).toContain(line)
+			expect(unit.split('[Service]')[0]?.split('\n')).toContain(line)
+		}
+		for (const line of ['Restart=always', 'RestartSec=3']) {
+			expect(prodUnit.split('\n')).toContain(line)
+			expect(unit.split('\n')).toContain(line)
+		}
+		expect(unit.split('\n')).toContain(
+			`Environment=PATH=${dirname(process.execPath)}:%h/.local/bin:/usr/local/bin:/usr/bin:/bin`,
+		)
 		expect(second.stdout).toContain('reset-failed')
-		expect(second.stdout).toMatch(/1\.1s/)
+		expect(second.stdout).toContain('Restart=always 且 RestartSec=3')
 		expect(second.stdout).toContain('herdweb-plugin.service')
 		expect(second.stdout).not.toMatch(/enable --now herdweb\.service/)
 		expect(readFileSync(plug('install-service.mjs'), 'utf8')).not.toMatch(
@@ -181,6 +193,39 @@ describe('plugin info entries', () => {
 		expect(plist).toContain('HERDR_PLUGIN_STATE_DIR')
 		expect(plist).toContain('HERDR_PLUGIN_ROOT')
 		expect(plist).toContain('/usr/bin/node')
+		expect(plist).toContain('<key>KeepAlive</key><true/>')
+	})
+
+	test.each([
+		['21.9.0', 1],
+		['22.0.0', 1],
+		['22.17.0', 1],
+		['22.18.0', 0],
+		['23.5.0', 1],
+		['23.6.0', 0],
+		['24.0.0', 0],
+	])('preflight checks the Node %s floor (exit %i)', (version, expected) => {
+		const bin = makeTemp('herdweb-prereqs-bin-')
+		for (const cmd of ['python3', 'make', 'c++']) {
+			writeFileSync(join(bin, cmd), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+		}
+		const prereqs = pathToFileURL(plug('check-prereqs.mjs')).href
+		const result = spawnSync(
+			process.execPath,
+			[
+				'--input-type=module',
+				'-e',
+				`Object.defineProperty(process.versions, 'node', { value: ${JSON.stringify(version)} }); await import(${JSON.stringify(prereqs)})`,
+			],
+			{ env: { PATH: bin }, encoding: 'utf8', timeout: 15_000 },
+		)
+		expect(result.status, result.stderr).toBe(expected)
+		if (expected === 0) {
+			expect(result.stdout).toContain(`prerequisites ok (node v${version}`)
+		} else {
+			expect(result.stderr).toContain('herdweb.config.ts 需要 Node.js >= 22.18.0')
+			expect(result.stderr).toContain('fnm install 24 && fnm use 24')
+		}
 	})
 
 	test('PWA probe treats JSON/icon as ok and 302 login as the opposite', async () => {

@@ -7,10 +7,14 @@ if [[ "$#" -ne 1 ]]; then
 fi
 
 BASE_URL="${1%/}"
-case "$BASE_URL" in
-  http://*|https://*) ;;
-  *) printf '无法判定：base-url 必须使用 http:// 或 https://\n' >&2; exit 2 ;;
-esac
+if [[ "$BASE_URL" =~ ^(https?://)([^/?#@[:space:]]+)(/[^?#]*)?$ ]]; then
+  # Hostnames are case-insensitive; serve.ts compares the Host and Origin authorities.
+  ORIGIN="${BASH_REMATCH[1]}${BASH_REMATCH[2],,}"
+  BASE_URL="${ORIGIN}${BASH_REMATCH[3]}"
+else
+  printf '无法判定：base-url 必须使用 http:// 或 https://，且不能带凭据、查询参数或片段\n' >&2
+  exit 2
+fi
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$TMP_DIR"' EXIT
@@ -20,15 +24,13 @@ EXPOSED=0
 UNKNOWN=0
 
 curl_home() {
-  curl --config /dev/null --silent --output "$HOME_BODY" --write-out '%{http_code}' \
+  curl --disable --silent --output "$HOME_BODY" --write-out '%{http_code}' \
     --connect-timeout 5 --max-time 15 "$BASE_URL/" 2>/dev/null
 }
 
 check_homepage() {
   local status feature_count access_count
-  status=''
-  status="$(curl_home)" || :
-  if [[ ! "$status" =~ ^[0-9]{3}$ || "$status" == 000 ]]; then
+  if ! status="$(curl_home)"; then
     printf 'FAIL: 首页无法判定（网络错误）\n'; UNKNOWN=1; return
   fi
   case "$status" in
@@ -50,30 +52,36 @@ check_homepage() {
 
 ws_curl() {
   local force_http11="$1"
-  local -a args=(--config /dev/null --silent --output /dev/null --write-out '%{http_code}'
+  local -a args=(--disable --silent --output /dev/null --write-out '%{http_code}'
     --connect-timeout 5 --max-time 15 -H 'Connection: Upgrade' -H 'Upgrade: websocket'
-    -H 'Sec-WebSocket-Version: 13' -H "Sec-WebSocket-Key: ${WS_KEY}")
+    -H 'Sec-WebSocket-Version: 13' -H "Sec-WebSocket-Key: ${WS_KEY}" -H "Origin: ${ORIGIN}")
   [[ "$force_http11" == true ]] && args+=(--http1.1)
   curl "${args[@]}" "$BASE_URL/ws" 2>/dev/null
 }
 
 check_websocket() {
-  local status default_status
-  status=''
-  status="$(ws_curl true)" || :
-  if [[ ! "$status" =~ ^[0-9]{3}$ || "$status" == 000 ]]; then
-    printf 'FAIL: WebSocket 无法判定（网络错误；http1.1=true）\n'; UNKNOWN=1; return
-  fi
-  if [[ "$status" == 101 ]]; then
-    printf 'FAIL: WebSocket 未受保护（status=%s；http1.1=true）\n' "$status"; EXPOSED=1; return
-  fi
-  printf 'PASS: WebSocket 未完成未认证升级（status=%s；http1.1=true）\n' "$status"
-  default_status=''
-  default_status="$(ws_curl false)" || :
-  if [[ ! "$default_status" =~ ^[0-9]{3}$ || "$default_status" == 000 ]]; then
-    printf 'FAIL: 协议假阴性护栏无法判定（网络错误）\n'; UNKNOWN=1
-  else
-    printf 'PASS: 协议假阴性护栏 http1.1=%s default=%s\n' "$status" "$default_status"
+  local force_http11 status rc blocked=0
+  local -a statuses=()
+  for force_http11 in true false; do
+    rc=0
+    status="$(ws_curl "$force_http11")" || rc=$?
+    statuses+=("$status")
+    # curl may time out after an upgrade, but the observed 101 proves exposure.
+    if [[ "$status" == 101 ]]; then
+      printf 'FAIL: WebSocket 未受保护（status=%s；http1.1=%s）\n' "$status" "$force_http11"
+      EXPOSED=1
+    elif (( rc != 0 )); then
+      printf 'FAIL: WebSocket 无法判定（网络错误；http1.1=%s）\n' "$force_http11"
+      UNKNOWN=1
+    else
+      case "$status" in
+        302|401|403) blocked=$((blocked + 1)) ;;
+        *) printf 'FAIL: WebSocket 无法判定（status=%s；http1.1=%s）\n' "$status" "$force_http11"; UNKNOWN=1 ;;
+      esac
+    fi
+  done
+  if (( blocked == 2 )); then
+    printf 'PASS: 协议假阴性护栏 http1.1=%s default=%s\n' "${statuses[@]}"
   fi
 }
 
