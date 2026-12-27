@@ -1,4 +1,3 @@
-import { ReadStream } from 'node:tty'
 import { describe, expect, test, vi } from 'vitest'
 import { type IPty, spawnPty } from '../src/pty'
 import { type SessionServerMessage, SharedTerminalSession, buildSessionEnv } from '../src/session'
@@ -106,7 +105,7 @@ const herdrUserEnv = {
 }
 
 describe('SharedTerminalSession', () => {
-	test('PTY input uses the owning TTY stream and survives write backpressure', async () => {
+	test('backpressured PTY input yields to the event loop and delivers all bytes in order', async () => {
 		const chunks = ['a'.repeat(128 * 1024), '终'.repeat(64 * 1024)]
 		const fixture = `
 			process.stdin.setRawMode(true);
@@ -114,18 +113,28 @@ describe('SharedTerminalSession', () => {
 			const guard = setTimeout(() => process.exit(1), 5000);
 			const expected = 'a'.repeat(128 * 1024) + '终'.repeat(64 * 1024);
 			let received = '';
-			process.once('SIGUSR2', () => process.stdin.on('data', chunk => {
-				received += chunk;
-				if (received.length < expected.length) return;
-				clearTimeout(guard);
-				process.stdin.pause();
-				process.stdout.write(received === expected ? 'input-ok' : 'input-mismatch');
-			}));
+			let draining = false;
+			function drain(marker) {
+				if (draining) return;
+				draining = true;
+				process.stdin.on('data', chunk => {
+					received += chunk;
+					if (received.length < expected.length) return;
+					clearTimeout(guard);
+					process.stdin.pause();
+					process.stdout.write(received === expected ? marker : 'input-mismatch');
+				});
+			}
+			// Drain anyway on failure so a synchronous TTY write cannot wedge the runner.
+			const startGuard = setTimeout(() => drain('input-blocked'), 2000);
+			process.once('SIGUSR2', () => {
+				clearTimeout(startGuard);
+				drain('input-ok');
+			});
 			process.stdout.write('pty-ready');
 		`
 		const pty = spawnPty(process.execPath, ['-e', fixture], { cwd: process.cwd() })
 		const exited = new Promise<number>((resolve) => pty.onExit(({ exitCode }) => resolve(exitCode)))
-		const write = vi.spyOn(ReadStream.prototype, 'write')
 		let output = ''
 		pty.onData((data) => {
 			output += data
@@ -133,13 +142,14 @@ describe('SharedTerminalSession', () => {
 		try {
 			await vi.waitFor(() => expect(output).toContain('pty-ready'))
 			for (const chunk of chunks) pty.write(chunk)
+			// The parent must regain control while the child is still not reading.
+			await new Promise<void>((resolve) => setImmediate(resolve))
 			process.kill(pty.pid, 'SIGUSR2')
 			expect(await exited).toBe(0)
+			expect(output).not.toContain('input-blocked')
 			expect(output).toContain('input-ok')
-			expect(write.mock.calls.map(([data]) => data)).toEqual(chunks)
 			expect(() => pty.write('closed')).toThrow(expect.objectContaining({ code: 'EBADF' }))
 		} finally {
-			write.mockRestore()
 			pty.kill()
 			await exited
 		}
@@ -339,9 +349,13 @@ describe('SharedTerminalSession', () => {
 			.mockImplementationOnce(() => {
 				throw new Error('ioctl(2) failed, EINVAL')
 			})
-		vi.spyOn(pty, 'write').mockImplementation(() => {
-			throw Object.assign(new Error('write failed'), { code: 'ESRCH' })
-		})
+		vi.spyOn(pty, 'write')
+			.mockImplementationOnce(() => {
+				throw Object.assign(new Error('write failed'), { code: 'EIO' })
+			})
+			.mockImplementationOnce(() => {
+				throw Object.assign(new Error('write failed'), { code: 'ESRCH' })
+			})
 		try {
 			expect(() =>
 				session.handleClientMessage(client, { type: 'input', data: 'input' }),

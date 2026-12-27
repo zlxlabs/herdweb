@@ -1,3 +1,4 @@
+import { writeSync } from 'node:fs'
 import { ReadStream } from 'node:tty'
 import { type IPty as NodePty, type IPtyForkOptions, spawn } from 'node-pty'
 import { ensureNodePtySpawnHelperExecutable } from './util/spawn-helper'
@@ -12,39 +13,66 @@ export function spawnPty(file: string, args: readonly string[], options: IPtyFor
 	const pty = spawn(file, [...args], options)
 	if (process.platform === 'win32') return pty
 
-	// node-pty 1.1's Unix writer queues fs.write calls against a bare fd. The
-	// read stream can close that fd while a write is outstanding. Use the same
-	// libuv TTY handle for reads and writes so pending writes are owned by the
-	// handle that closes them, not by a descriptor number that may be reused.
-	if (!('_socket' in pty) || !(pty._socket instanceof ReadStream)) {
+	// node-pty opens the Unix master O_NONBLOCK. Its async fs.write queue
+	// outlives the fd owner, but tty.write can spin on EAGAIN on the JS thread.
+	// Check the owner and make each nonblocking syscall in the same JS turn.
+	if (
+		!('_socket' in pty) ||
+		!(pty._socket instanceof ReadStream) ||
+		!('fd' in pty) ||
+		typeof pty.fd !== 'number'
+	) {
 		pty.kill()
 		throw new Error('Unexpected node-pty Unix TTY stream')
 	}
 	const tty = pty._socket
+	const fd = pty.fd
+	const pending: Buffer[] = []
+	let scheduled: ReturnType<typeof setTimeout> | undefined
+
+	const discardWrites = (): void => {
+		clearTimeout(scheduled)
+		scheduled = undefined
+		pending.length = 0
+	}
+	tty.once('close', discardWrites)
+
 	const requireOpenTty = (): void => {
 		if (!tty.writable) {
 			throw Object.assign(new Error('PTY TTY stream is closed'), { code: 'EBADF' })
 		}
 	}
 
-	// node-pty delegates socket errors when there is a second listener. Preserve
-	// its expected read-side errors and handle the new write-side close errors;
-	// unrelated errors still fail loudly as they do with node-pty alone.
-	tty.on('error', (error: Error) => {
-		const code = 'code' in error ? error.code : undefined
-		switch (code) {
-			case 'EAGAIN':
-			case 'EIO':
-			case 'EBADF':
-			case 'EPIPE':
-			case 'ECANCELED':
-				return
-			default:
-				throw error
+	function drainWrites(deferred: boolean): void {
+		scheduled = undefined
+		const chunk = pending[0]
+		if (!chunk) return
+		if (!tty.writable) {
+			discardWrites()
+			return
 		}
-	})
+		let written = 0
+		try {
+			written = writeSync(fd, chunk)
+		} catch (error) {
+			const code = error instanceof Error && 'code' in error ? error.code : undefined
+			if (code !== 'EAGAIN') {
+				discardWrites()
+				if (!deferred) throw error
+				if (code !== 'EBADF' && code !== 'EIO' && code !== 'ESRCH') {
+					console.error('herdweb: PTY-WRITE-ERROR', JSON.stringify({ pid: pty.pid, code }))
+				}
+				return
+			}
+		}
+		if (written === chunk.length) pending.shift()
+		else if (written > 0) pending[0] = chunk.subarray(written)
+		// Yield between partial writes. When the kernel has no room, wait a
+		// few milliseconds instead of spinning until the foreground app reads.
+		if (pending.length > 0) scheduled = setTimeout(drainWrites, written === 0 ? 4 : 0, true)
+	}
 
-	// Keep the guarded write method independent of node-pty replacing its own
+	// Keep the guarded methods independent of node-pty replacing its own
 	// write method with a no-op during close, before notifying onExit.
 	return {
 		pid: pty.pid,
@@ -61,7 +89,9 @@ export function spawnPty(file: string, args: readonly string[], options: IPtyFor
 		kill: (signal) => pty.kill(signal),
 		write(data) {
 			requireOpenTty()
-			tty.write(data)
+			if (data.length === 0) return
+			pending.push(Buffer.from(data))
+			if (scheduled === undefined) drainWrites(false)
 		},
 		resize(cols, rows) {
 			requireOpenTty()

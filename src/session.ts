@@ -93,7 +93,9 @@ export function buildSessionEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv
 
 function isClosedPtyError(error: unknown): boolean {
 	if (!(error instanceof Error)) return false
-	if ('code' in error && (error.code === 'EBADF' || error.code === 'ESRCH')) return true
+	if ('code' in error && (error.code === 'EBADF' || error.code === 'ESRCH' || error.code === 'EIO')) {
+		return true
+	}
 	// node-pty's native resize error has no code property.
 	return /^ioctl\(2\) failed, (EBADF|ESRCH)$/.test(error.message)
 }
