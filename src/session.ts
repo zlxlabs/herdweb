@@ -42,7 +42,10 @@ export type SessionServerMessage =
 // consumer-visible: package exports have no "./session" entry.
 declare module '@xterm/headless' {
 	interface Terminal {
-		_core?: { coreMouseService?: { activeEncoding?: string } }
+		_core?: {
+			coreMouseService?: { activeEncoding?: string }
+			_inputHandler?: { _parser?: { currentState?: number } }
+		}
 	}
 }
 
@@ -106,10 +109,12 @@ export class SharedTerminalSession {
 	private readonly exitPromise: Promise<SessionExit>
 	private exitResolve: ((exit: SessionExit) => void) | null = null
 	private exited: SessionExit | null = null
+	private readonly joining = new Set<Promise<void>>()
 	private mirrorOutputSeq = 0
 	private pendingMirrorBytes = 0
 	private mirrorPaused = false
 	private outputSeq = 0
+	private unsettledOutput = ''
 	private terminalFailed = false
 	private readonly inputActions = new Map<string, string>()
 	private readonly activityRecords: ActivityRecord[] = []
@@ -159,8 +164,12 @@ export class SharedTerminalSession {
 				client.send({ type: 'exit', ...exit })
 				client.close()
 			}
-			this.exitResolve?.(exit)
-			this.exitResolve = null
+			// serve drops every frame for a target once its exit is published, so the
+			// exit is published only once joining clients hold their snapshot and exit.
+			void Promise.all(this.joining).then(() => {
+				this.exitResolve?.(exit)
+				this.exitResolve = null
+			})
 		})
 	}
 
@@ -209,16 +218,12 @@ export class SharedTerminalSession {
 			return
 		}
 
-		this.clients.set(client, 'awaiting-snapshot')
-		const snapshot = await this.snapshot(attachmentId)
-		// Disconnect, dispose and terminal failure all remove waiting clients.
-		if (!this.clients.has(client)) return
-		this.clients.set(client, 'attached')
-		client.send(snapshot)
-
-		if (this.exited && this.clients.delete(client)) {
-			client.send({ type: 'exit', ...this.exited })
-			client.close()
+		const join = this.join(client, attachmentId)
+		this.joining.add(join)
+		try {
+			await join
+		} finally {
+			this.joining.delete(join)
 		}
 	}
 
@@ -266,6 +271,20 @@ export class SharedTerminalSession {
 		}
 	}
 
+	private async join(client: SessionClient, attachmentId: string): Promise<void> {
+		this.clients.set(client, 'awaiting-snapshot')
+		const snapshot = await this.snapshot(attachmentId)
+		// Disconnect, dispose and terminal failure all remove waiting clients.
+		if (!this.clients.has(client)) return
+		this.clients.set(client, 'attached')
+		client.send(snapshot)
+
+		if (this.exited && this.clients.delete(client)) {
+			client.send({ type: 'exit', ...this.exited })
+			client.close()
+		}
+	}
+
 	private async snapshot(attachmentId: string): Promise<SessionSnapshot> {
 		// One FIFO barrier suffices even when more output is queued behind it.
 		await new Promise<void>((resolve) => this.mirror.write('', resolve))
@@ -276,7 +295,7 @@ export class SharedTerminalSession {
 		const outputWatermark = this.mirrorOutputSeq
 		const candidate = (scrollback: number): SessionSnapshot => ({
 			type: 'snapshot',
-			data: this.serializeAddon.serialize({ scrollback }) + mouseEncoding,
+			data: this.serializeAddon.serialize({ scrollback }) + mouseEncoding + this.unsettledOutput,
 			sessionId: this.sessionId,
 			outputWatermark,
 			...(scrollback < linesTotal && {
@@ -319,6 +338,7 @@ export class SharedTerminalSession {
 		try {
 			this.mirror.write(data, () => {
 				this.mirrorOutputSeq = seq
+				this.trackUnsettledOutput(data)
 				this.pendingMirrorBytes -= bytes
 				if (this.mirrorPaused && this.pendingMirrorBytes < MIRROR_LOW_WATERMARK_BYTES) {
 					this.pty.resume()
@@ -328,6 +348,22 @@ export class SharedTerminalSession {
 		} catch {
 			this.failTerminal()
 		}
+	}
+
+	// xterm executes an escape sequence only once its final byte arrives, so a chunk
+	// ending mid-sequence is parsed yet invisible to serialize(). A client replaying
+	// from that watermark would lose the prefix, so the snapshot re-feeds the pending
+	// bytes after the serialized screen, leaving the client's parser where the mirror's is.
+	private trackUnsettledOutput(data: string): void {
+		const parserState = this.mirror._core?._inputHandler?._parser?.currentState
+		if (parserState === undefined || parserState === 0) {
+			this.unsettledOutput = ''
+			return
+		}
+		// Only a sequence in progress can follow the last ESC; text before it is rendered.
+		const consumed = this.unsettledOutput + data
+		const start = consumed.lastIndexOf('\x1b')
+		this.unsettledOutput = start < 0 ? '' : consumed.slice(start)
 	}
 
 	private writePty(data: string): boolean {

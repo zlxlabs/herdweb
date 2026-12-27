@@ -1,3 +1,5 @@
+import { SerializeAddon } from '@xterm/addon-serialize'
+import XtermHeadless from '@xterm/headless'
 import { describe, expect, test, vi } from 'vitest'
 import { type IPty, spawnPty } from '../src/pty'
 import { type SessionServerMessage, SharedTerminalSession, buildSessionEnv } from '../src/session'
@@ -302,15 +304,23 @@ describe('SharedTerminalSession', () => {
 			const attach = session.addClient(recorder.client)
 			expect(releaseBarrier).toBeTypeOf('function')
 			session.handleClientMessage(recorder.client, { type: 'input', data: '\n' })
-			const exit = await session.onExit
-			expect(exit.exitCode).toBe(0)
-			expect(watcher.getMessages().at(-1)).toMatchObject({ type: 'exit', exitCode: 0 })
+			await vi.waitFor(() => {
+				expect(watcher.getMessages().at(-1)).toMatchObject({ type: 'exit', exitCode: 0 })
+			})
 			expect(watcher.getCloseCount()).toBe(1)
 			expect(recorder.getCloseCount()).toBe(0)
+			// Publishing the exit makes serve drop the target's frames, so it must wait.
+			let published = false
+			void session.onExit.then(() => {
+				published = true
+			})
+			await new Promise<void>((resolve) => setImmediate(resolve))
+			expect(published).toBe(false)
 
 			await new Promise<void>((resolve) => write('', resolve))
 			releaseBarrier?.()
 			await attach
+			expect(await session.onExit).toMatchObject({ exitCode: 0 })
 			expect(recorder.getMessages().slice(-2)).toMatchObject([
 				{ type: 'snapshot', data: expect.stringContaining('session-live') },
 				{ type: 'exit', exitCode: 0 },
@@ -551,6 +561,53 @@ describe('SharedTerminalSession', () => {
 
 	test('snapshot omits mouse encoding after the app turns it off again', async () => {
 		expect(await lateJoinSnapshot('\\e[?1006h\\e[?1006l')).not.toContain('\x1b[?1006h')
+	})
+
+	test('snapshot carries an escape sequence that a PTY chunk split in two', async () => {
+		// The first printf leaves the mirror parser mid-SGR until the shell is woken.
+		const session = new SharedTerminalSession([
+			'bash',
+			'-c',
+			'stty -echo; printf "pre-\\033[31"; read -r; printf "m-red-post\\033[0m\\n"',
+		])
+		const watcher = createClientRecorder()
+		const recorder = createClientRecorder()
+		try {
+			await session.addClient(watcher.client)
+
+			await vi.waitFor(() => expect(receivedText(watcher)).toContain('pre-\x1b[31'))
+			await session.addClient(recorder.client)
+			const snapshot = recorder.getMessages()[0]
+			if (snapshot?.type !== 'snapshot') throw new Error('snapshot missing')
+			// Parsed by the mirror but not executed: neither rendered nor after the watermark.
+			expect(snapshot.data.endsWith('pre-\x1b[31')).toBe(true)
+
+			session.handleClientMessage(recorder.client, { type: 'input', data: '\n' })
+			await session.onExit
+			const increments = recorder
+				.getMessages()
+				.filter(
+					(message): message is Extract<SessionServerMessage, { type: 'output' }> =>
+						message.type === 'output' && message.seq > snapshot.outputWatermark,
+				)
+			const rebuilt = new XtermHeadless.Terminal({
+				allowProposedApi: true,
+				cols: 80,
+				rows: 24,
+				scrollback: 5000,
+			})
+			const rebuilder = new SerializeAddon()
+			rebuilt.loadAddon(rebuilder)
+			rebuilt.write(snapshot.data + increments.map((message) => message.data).join(''))
+			await new Promise<void>((resolve) => rebuilt.write('', resolve))
+			const { serializeAddon } = session as unknown as {
+				serializeAddon: { serialize(options: object): string }
+			}
+			expect(serializeAddon.serialize({})).toContain('m-red-post')
+			expect(rebuilder.serialize()).toBe(serializeAddon.serialize({}))
+		} finally {
+			await session.dispose()
+		}
 	})
 
 	test('late clients receive the final snapshot and exit after the PTY is gone', async () => {

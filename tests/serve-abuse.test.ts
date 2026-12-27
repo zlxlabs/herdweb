@@ -414,6 +414,86 @@ describe('serve websocket hardening', () => {
 		}
 	}, 15_000)
 
+	test('a client still joining when the PTY exits receives its snapshot, then the exit', async () => {
+		const port = await reservePort()
+		const home = mkdtempSync(join(tmpdir(), 'herdweb-ws-join-exit-'))
+		const proc = spawnProcess(
+			[
+				process.execPath,
+				'--import',
+				'tsx',
+				'--input-type=module',
+				'-e',
+				`
+				import { defaultConfig } from './src/config.ts';
+				import { serve } from './src/serve.ts';
+				import { SharedTerminalSession } from './src/session.ts';
+				// Hold the first join on its snapshot barrier until 50ms after the PTY exits.
+				const addClient = SharedTerminalSession.prototype.addClient;
+				SharedTerminalSession.prototype.addClient = function (client) {
+					SharedTerminalSession.prototype.addClient = addClient;
+					const { mirror, pty } = this;
+					const write = mirror.write.bind(mirror);
+					let held;
+					mirror.write = (data, callback) => {
+						if (data === '') held = callback;
+						else write(data, callback);
+					};
+					pty.onExit(() => setTimeout(() => { mirror.write = write; held?.() }, 50));
+					return addClient.call(this, client);
+				};
+				await serve(defaultConfig, ${port}, ['bash', '-c', 'printf join-exit-marker; sleep 0.5']);
+			`,
+			],
+			{ cwd: repoRoot, env: { ...process.env, HOME: home, XDG_STATE_HOME: home }, stderr: 'pipe' },
+		)
+		let ws: WebSocket | undefined
+		try {
+			await waitForHttp(`http://127.0.0.1:${port}`)
+			ws = await openSocket(port)
+			const frames: string[] = []
+			ws.on('message', (data) => frames.push(rawPayload(data)))
+			await waitForJsonMessage(ws, 1_000, isType('server-ready'))
+			sendJson(ws, {
+				type: 'attach-target',
+				requestId: 'joining-exit',
+				targetId: 'default',
+				cols: 80,
+				rows: 24,
+			})
+			await waitForJsonMessage(ws, 1_000, isType('attach-started'))
+
+			expect(await waitForJsonMessage(ws, 3_000, isType('exit'))).toMatchObject({ exitCode: 0 })
+			await waitForJsonMessage(
+				ws,
+				1_000,
+				(message) =>
+					message?.type === 'target-status' && message.target.processState === 'process-exited',
+			)
+			const position = (predicate: (message: ReturnType<typeof parseServerMessage>) => boolean) =>
+				frames.findIndex((payload) => {
+					const parsed = parseServerMessage(payload)
+					return parsed !== null && predicate(parsed)
+				})
+			const snapshotAt = position((message) => message?.type === 'snapshot')
+			const exitAt = position((message) => message?.type === 'exit')
+			const exitedAt = position(
+				(message) =>
+					message?.type === 'target-status' && message.target.processState === 'process-exited',
+			)
+			expect(snapshotAt).toBeGreaterThan(-1)
+			expect(frames[snapshotAt]).toContain('join-exit-marker')
+			// Publishing the exit invalidates the attachment, so it has to come last.
+			expect(exitAt).toBeGreaterThan(snapshotAt)
+			expect(exitedAt).toBeGreaterThan(exitAt)
+		} finally {
+			ws?.terminate()
+			proc.kill('SIGTERM')
+			await proc.exited
+			rmSync(home, { recursive: true, force: true })
+		}
+	}, 15_000)
+
 	test('continuous PTY output does not starve attaches or SIGTERM', async () => {
 		const port = await reservePort()
 		const home = mkdtempSync(join(tmpdir(), 'herdweb-ws-flood-'))
