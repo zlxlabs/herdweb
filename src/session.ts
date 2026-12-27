@@ -109,7 +109,7 @@ export class SharedTerminalSession {
 	private readonly pty: IPty
 	private readonly mirror: HeadlessTerminalInstance
 	private readonly serializeAddon: SerializeAddon
-	private readonly clients = new Set<SessionClient>()
+	private readonly clients = new Map<SessionClient, 'awaiting-snapshot' | 'attached'>()
 	private readonly exitPromise: Promise<SessionExit>
 	private exitResolve: ((exit: SessionExit) => void) | null = null
 	private exited: SessionExit | null = null
@@ -159,11 +159,13 @@ export class SharedTerminalSession {
 		this.pty.onExit(({ exitCode, signal }) => {
 			const exit: SessionExit = { exitCode, signal: toSignalValue(signal) }
 			this.exited = exit
-			this.broadcast({ type: 'exit', ...exit })
-			for (const client of this.clients) {
+			for (const [client, state] of this.clients) {
+				// A joining client still needs its final snapshot before its exit frame.
+				if (state === 'awaiting-snapshot') continue
+				this.clients.delete(client)
+				client.send({ type: 'exit', ...exit })
 				client.close()
 			}
-			this.clients.clear()
 			this.exitResolve?.(exit)
 			this.exitResolve = null
 		})
@@ -214,44 +216,16 @@ export class SharedTerminalSession {
 			return
 		}
 
-		const exitedBeforeSnapshot = this.exited
-		if (exitedBeforeSnapshot) {
-			const snapshot = await this.snapshot(attachmentId)
-			if (this.terminalFailed) {
-				this.rejectUnavailable(client)
-				return
-			}
-			client.send(snapshot)
-			client.send({
-				type: 'exit',
-				exitCode: exitedBeforeSnapshot.exitCode,
-				signal: exitedBeforeSnapshot.signal,
-			})
-			client.close()
-			return
-		}
-
-		this.clients.add(client)
+		this.clients.set(client, 'awaiting-snapshot')
 		const snapshot = await this.snapshot(attachmentId)
-		if (this.terminalFailed) {
-			if (this.clients.delete(client)) {
-				this.rejectUnavailable(client)
-			} else {
-				client.close()
-			}
-			return
-		}
+		// Disconnect, dispose and terminal failure all remove waiting clients.
+		if (!this.clients.has(client)) return
+		this.clients.set(client, 'attached')
 		client.send(snapshot)
 
-		const exitedAfterSnapshot = this.exited
-		if (exitedAfterSnapshot) {
-			client.send({
-				type: 'exit',
-				exitCode: exitedAfterSnapshot.exitCode,
-				signal: exitedAfterSnapshot.signal,
-			})
+		if (this.exited && this.clients.delete(client)) {
+			client.send({ type: 'exit', ...this.exited })
 			client.close()
-			this.clients.delete(client)
 		}
 	}
 
@@ -288,7 +262,7 @@ export class SharedTerminalSession {
 			this.pty.resume()
 			this.mirrorPaused = false
 		}
-		for (const client of this.clients) {
+		for (const client of this.clients.keys()) {
 			client.close()
 		}
 		this.clients.clear()
@@ -391,8 +365,14 @@ export class SharedTerminalSession {
 			return
 		}
 
-		if (!this.writePty(data)) {
+		try {
+			if (!this.writePty(data)) {
+				this.sendInputRejected(client, id, 'session-unavailable')
+				return
+			}
+		} catch {
 			this.sendInputRejected(client, id, 'session-unavailable')
+			this.failTerminal()
 			return
 		}
 
@@ -421,7 +401,7 @@ export class SharedTerminalSession {
 			this.mirrorPaused = false
 		}
 		this.broadcast({ type: 'error', message: TERMINAL_ERROR })
-		for (const client of this.clients) {
+		for (const client of this.clients.keys()) {
 			client.close()
 		}
 		this.clients.clear()
@@ -443,7 +423,7 @@ export class SharedTerminalSession {
 	}
 
 	private broadcast(message: SessionServerMessage): void {
-		for (const client of this.clients) {
+		for (const client of this.clients.keys()) {
 			client.send(message)
 		}
 	}

@@ -1,7 +1,6 @@
 import { describe, expect, test, vi } from 'vitest'
 import type { IPty } from '../src/pty'
 import { type SessionServerMessage, SharedTerminalSession, buildSessionEnv } from '../src/session'
-import { sleep } from '../src/util/node-compat'
 
 function createClientRecorder() {
 	const messages: SessionServerMessage[] = []
@@ -236,23 +235,42 @@ describe('SharedTerminalSession', () => {
 		}
 	})
 
-	test('closes connected clients when the PTY exits naturally', async () => {
-		const session = new SharedTerminalSession([
-			'bash',
-			'--norc',
-			'--noprofile',
-			'-lc',
-			'printf "session-live\\n"; sleep 0.1; exit 0',
-		])
+	test('sends a final snapshot and closes a joining client once when the PTY exits', async () => {
+		const session = new SharedTerminalSession(['bash', '-c', 'read -r; printf session-live'])
 		const recorder = createClientRecorder()
+		const watcher = createClientRecorder()
+		const { mirror } = session as unknown as { mirror: { write: MirrorWrite } }
+		const write = mirror.write.bind(mirror)
+		let releaseBarrier: (() => void) | undefined
 
-		await session.addClient(recorder.client)
-		const exit = await session.onExit
-		await sleep(50)
+		try {
+			await session.addClient(watcher.client)
+			vi.spyOn(mirror, 'write').mockImplementation((data, callback) => {
+				if (data === '') releaseBarrier = callback
+				else write(data, callback)
+			})
+			const attach = session.addClient(recorder.client)
+			expect(releaseBarrier).toBeTypeOf('function')
+			session.handleClientMessage(recorder.client, { type: 'input', data: '\n' })
+			const exit = await session.onExit
+			expect(exit.exitCode).toBe(0)
+			expect(watcher.getMessages().at(-1)).toMatchObject({ type: 'exit', exitCode: 0 })
+			expect(watcher.getCloseCount()).toBe(1)
+			expect(recorder.getCloseCount()).toBe(0)
 
-		expect(exit.exitCode).toBe(0)
-		expect(recorder.getMessages().some((message) => message.type === 'exit')).toBe(true)
-		expect(recorder.getCloseCount()).toBe(1)
+			await new Promise<void>((resolve) => write('', resolve))
+			releaseBarrier?.()
+			await attach
+			expect(recorder.getMessages().slice(-2)).toMatchObject([
+				{ type: 'snapshot', data: expect.stringContaining('session-live') },
+				{ type: 'exit', exitCode: 0 },
+			])
+			expect(recorder.getMessages().filter((message) => message.type === 'exit')).toHaveLength(1)
+			expect(recorder.getCloseCount()).toBe(1)
+		} finally {
+			releaseBarrier?.()
+			await session.dispose()
+		}
 	})
 
 	test('handleClientMessage silently ignores input and resize after PTY exit', async () => {
