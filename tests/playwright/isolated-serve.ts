@@ -190,7 +190,7 @@ export async function startIsolatedServe(
 		try {
 			if (shouldSignal && proc.pid !== undefined) {
 				if (detached && process.platform !== 'win32') process.kill(-proc.pid, 'SIGTERM')
-				else proc.kill('SIGINT')
+				else proc.kill('SIGTERM')
 			}
 			await exited
 		} finally {

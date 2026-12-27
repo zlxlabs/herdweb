@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from './fixtures'
@@ -48,6 +48,28 @@ test('isolated serve immediately diagnoses unexpected process exit after readine
 		}
 		expect(closeFailure).toBe(await serve.exited.catch((error: unknown) => error))
 		expect(existsSync(serve.home)).toBe(false)
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
+
+test('isolated serve closes a non-detached process with SIGTERM after readiness', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'herdweb-serve-signal-fixture-'))
+	const configPath = join(dir, 'herdweb.config.mjs')
+	const marker = join(dir, 'signal')
+	writeFileSync(
+		configPath,
+		`
+		import { writeFileSync } from 'node:fs';
+		process.once('SIGTERM', () => writeFileSync(${JSON.stringify(marker)}, 'SIGTERM'));
+		export default {};
+	`,
+	)
+	try {
+		const serve = await startIsolatedServe({ ...naturalExitServeOptions, configPath })
+		await serve.close()
+		expect(await serve.exited).toBe(0)
+		expect(readFileSync(marker, 'utf8')).toBe('SIGTERM')
 	} finally {
 		rmSync(dir, { recursive: true, force: true })
 	}

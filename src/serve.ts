@@ -1041,11 +1041,6 @@ export async function serve(
 	await waitForServerListening(server, port, host)
 	caffeinateProc = noSleep ? spawnCaffeinate(process.pid) : null
 
-	console.log(`herdweb: serving on http://${isLoopbackHost(host) ? 'localhost' : host}:${port}`)
-	if (!isLoopbackHost(host)) {
-		console.warn(`herdweb: warning: --host ${host} exposes terminal control beyond localhost`)
-	}
-
 	const cleanup = async (): Promise<void> => {
 		console.log('\nherdweb: shutting down...')
 		lifecycle.close()
@@ -1087,6 +1082,11 @@ export async function serve(
 	process.on('SIGINT', onSignal)
 	process.on('SIGTERM', onSignal)
 	try {
+		// The readiness line also promises that a graceful shutdown is armed.
+		console.log(`herdweb: serving on http://${isLoopbackHost(host) ? 'localhost' : host}:${port}`)
+		if (!isLoopbackHost(host)) {
+			console.warn(`herdweb: warning: --host ${host} exposes terminal control beyond localhost`)
+		}
 		await shutdownFinished
 	} finally {
 		process.off('SIGINT', onSignal)
