@@ -147,6 +147,48 @@ test('📋 pastes clipboard text into the terminal', async ({ page, context, bro
 	await expect(page.locator('body')).toContainText('e2e-paste-ok')
 })
 
+test.describe('bracketed paste byte delivery', () => {
+	test.use({
+		serveOptions: {
+			command: [
+				'python3',
+				'-u',
+				'-c',
+				`import os, tty
+tty.setraw(0)
+os.write(1, b'\\x1b[?2004hpaste-ready\\r\\n')
+read = lambda: os.read(0, 1)
+data = b''.join(iter(read, b'd')) + b'd'
+os.write(1, b'paste-received\\r\\n')
+data += b''.join(iter(read, b'\\x04'))
+os.write(1, b'paste-bytes:' + data.hex().encode() + b':end\\r\\n')
+os.read(0, 1)`,
+			],
+		},
+	})
+
+	test('📋 sends exactly one bracketed paste with PTY line endings', async ({ page }) => {
+		// WebKit cannot grant clipboard-read through Playwright. Supply clipboard data
+		// at the API boundary; the button, xterm mode parser, WebSocket and PTY are real.
+		await page.evaluate(() => {
+			Object.defineProperty(navigator.clipboard, 'readText', {
+				value: async () => 'a\r\nb\tc\x1b[201~\x1b[20\x1b[201~1~\nd',
+			})
+		})
+		await expect(page.locator('#terminal .xterm-rows')).toContainText('paste-ready')
+		await expect.poll(() => page.evaluate(() => window.term?.isBracketedPasteActive?.())).toBe(true)
+		await openDpad(page)
+
+		await page.locator('#wt-dpad button', { hasText: '📋' }).tap()
+		// Wait until the PTY reads the last text byte before sending the probe delimiter.
+		await expect(page.locator('#terminal .xterm-rows')).toContainText('paste-received')
+		await page.evaluate(() => window.term?.input('\x04', true))
+		await expect
+			.poll(() => screenText(page))
+			.toContain('paste-bytes:1b5b3230307e610d6209630d641b5b3230317e:end')
+	})
+})
+
 test('dragging the handle moves the pad, persists across reload, double-tap docks', async ({
 	page,
 }) => {

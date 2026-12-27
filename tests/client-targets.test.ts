@@ -216,6 +216,24 @@ describe('client target selection and restore', () => {
 		expect(sentFrames(socket).at(-1)).toMatchObject({ type: 'input', data: 'hello' })
 	})
 
+	test('a new control socket waits for targets before attaching', async () => {
+		const socket = await boot()
+		const targets = [target('default')]
+		openWithTargets(socket, targets)
+		commitAttach(socket, 'default')
+
+		window.term?.requestReconnect()
+		await vi.advanceTimersByTimeAsync(0)
+		const nextSocket = harness.sockets.at(-1)
+		if (!nextSocket || nextSocket === socket) throw new Error('no new socket')
+		nextSocket.open()
+		expect(window.term?.getAttachmentId?.()).toBeNull()
+		expect(sentFrames(nextSocket)).toEqual([])
+		send(nextSocket, { type: 'server-ready', protocol: 2 })
+		send(nextSocket, { type: 'targets', targets })
+		expect(lastAttach(nextSocket)).toMatchObject({ targetId: 'default' })
+	})
+
 	test('single mode blocks on an invalid URL target until continuing with the default', async () => {
 		const socket = await boot({ url: '/?target=nope' })
 		openWithTargets(socket, [target('default')])
@@ -238,6 +256,77 @@ describe('client target selection and restore', () => {
 		commitAttach(socket, 'workbox')
 		expect(localStorage.getItem('herdweb:lastTargetId:/')).toBe('workbox')
 		expect(window.location.search).toBe('?target=workbox')
+	})
+
+	test.each(['picker', 'notification'])(
+		'explicit restore: %s can choose while offline and attach on reconnect',
+		async (source) => {
+			const socket = await boot({ mode: 'explicit', url: '/?target=nope' })
+			const targets = [target('default'), target('workbox')]
+			openWithTargets(socket, targets)
+			expect(restoreOverlay()?.style.display).toBe('flex')
+			socket.close()
+
+			if (source === 'picker') window.term?.selectTarget?.('workbox')
+			else postNotifyTargetIntent('workbox')
+			expect(restoreOverlay()?.style.display).toBe('none')
+
+			window.term?.requestReconnect()
+			await vi.advanceTimersByTimeAsync(0)
+			const nextSocket = harness.sockets.at(-1)
+			if (!nextSocket || nextSocket === socket) throw new Error('no new socket')
+			openWithTargets(nextSocket, targets)
+			expect(lastAttach(nextSocket)).toMatchObject({ targetId: 'workbox' })
+			commitAttach(nextSocket, 'workbox')
+			expect(restoreOverlay()?.style.display).toBe('none')
+		},
+	)
+
+	test('invalid target choices leave restore blocked until a valid selection', async () => {
+		const socket = await boot({ mode: 'explicit', url: '/?target=nope' })
+		openWithTargets(socket, [target('default')])
+		for (const invalid of ['', 'not-listed']) {
+			window.term?.selectTarget?.(invalid)
+			expect(restoreOverlay()?.style.display).toBe('flex')
+			expect(restoreOverlay()?.textContent).toContain('"nope"')
+			expect(sentFrames(socket).filter((frame) => frame.type === 'attach-target')).toEqual([])
+		}
+
+		window.term?.selectTarget?.('default')
+		expect(restoreOverlay()?.style.display).toBe('none')
+		expect(lastAttach(socket)).toMatchObject({ targetId: 'default' })
+	})
+
+	test('explicit restore: reconnect without a choice stays blocked', async () => {
+		const socket = await boot({ mode: 'explicit', url: '/?target=nope' })
+		const targets = [target('default'), target('workbox')]
+		openWithTargets(socket, targets)
+		window.term?.requestReconnect()
+		await vi.advanceTimersByTimeAsync(0)
+		const nextSocket = harness.sockets.at(-1)
+		if (!nextSocket || nextSocket === socket) throw new Error('no new socket')
+		openWithTargets(nextSocket, targets)
+		expect(restoreOverlay()?.style.display).toBe('flex')
+		expect(sentFrames(nextSocket).filter((frame) => frame.type === 'attach-target')).toEqual([])
+	})
+
+	test('committing an in-flight attachment clears a restore block shown during sync', async () => {
+		const socket = await boot({ mode: 'explicit' })
+		openWithTargets(socket, [target('default')])
+		postNotifyTargetIntent('missing')
+		expect(restoreOverlay()?.style.display).toBe('flex')
+		commitAttach(socket, 'default')
+		expect(restoreOverlay()?.style.display).toBe('none')
+	})
+
+	test('an unrelated target exit cannot end an unattached client', async () => {
+		const socket = await boot({ mode: 'explicit', url: '/?target=nope' })
+		openWithTargets(socket, [target('default'), target('workbox')])
+		send(socket, { type: 'target-status', target: target('workbox', 'process-exited') })
+		expect(window.term?.getTargets?.()).toContainEqual(target('workbox', 'process-exited'))
+		expect(window.term?.getConnectionStatus().state).toBe('syncing')
+		expect(document.querySelector('#herdweb-session-status')).toBeNull()
+		expect(sentFrames(socket).filter((frame) => frame.type === 'attach-target')).toEqual([])
 	})
 
 	test('explicit mode restores a valid last target when there is no deep link', async () => {

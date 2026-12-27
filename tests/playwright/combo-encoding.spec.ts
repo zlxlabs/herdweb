@@ -2,23 +2,29 @@
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
+test.use({
+	serveOptions: {
+		command: [
+			'python3',
+			'-u',
+			'-c',
+			`import os, tty
+tty.setraw(0)
+os.write(1, b'byte-ready\\r\\n')
+while b := os.read(0, 1):
+    os.write(1, b'<byte:' + b.hex().encode() + b'>\\r\\n')`,
+		],
+	},
+})
+
 test.beforeEach(async ({ page }) => {
 	await page.goto('/')
 	await page.waitForSelector('#wt-toolbar', { timeout: 10_000 })
 	await expect
 		.poll(() => page.evaluate(() => window.term?.getConnectionStatus().state === 'synced'))
 		.toBe(true)
-})
-
-async function startByteEcho(page: Page): Promise<void> {
-	await page.evaluate(() => {
-		window.term?.input(
-			'stty -echo -icanon -isig -icrnl; python3 -u -c \'import os; print("byte-ready", flush=True); exec("while True:\\n b = os.read(0, 1)\\n print(\\"<byte:\\" + b.hex() + \\">\\", flush=True)")\'\r',
-			true,
-		)
-	})
 	await expect(page.locator('#terminal .xterm-rows')).toContainText('byte-ready')
-}
+})
 
 async function receivedBytes(page: Page): Promise<string[]> {
 	const text = (await page.locator('#terminal .xterm-rows').textContent()) ?? ''
@@ -43,7 +49,6 @@ async function sendCombo(page: Page, value: string): Promise<void> {
 test('combo M-Up, F8, and C-Home write the probe-backed CSI bytes; S-Enter writes nothing', async ({
 	page,
 }) => {
-	await startByteEcho(page)
 	let start = (await receivedBytes(page)).length
 
 	await sendCombo(page, 'M-Up')
@@ -68,4 +73,25 @@ test('combo M-Up, F8, and C-Home write the probe-backed CSI bytes; S-Enter write
 	await expect(page.locator('.wt-combo-error')).toContainText('hold ⏎ on the d-pad for a newline')
 	await expect(page.locator('#wt-combo-backdrop')).toBeVisible()
 	expect(await receivedBytes(page)).toEqual(beforeEnter)
+})
+
+test('combo sends modified Delete and Tab, but refuses ambiguous Alt+Escape', async ({ page }) => {
+	await sendCombo(page, 'M-Del')
+	await expect.poll(async () => (await receivedBytes(page)).join('')).toBe('1b5b333b337e')
+
+	await sendCombo(page, 'M-S-Tab')
+	await expect
+		.poll(async () => (await receivedBytes(page)).join(''))
+		.toBe('1b5b333b337e1b5b393b3475')
+
+	await sendCombo(page, 'M-Esc')
+	await expect(page.locator('.wt-combo-error')).toContainText('Escape')
+	await expect(page.locator('#wt-combo-backdrop')).toBeVisible()
+	const input = page.locator('#wt-combo-panel input')
+	await input.fill('M-,')
+	await input.press('Enter')
+	// The next accepted combo is the PTY barrier: no Escape bytes may precede it.
+	await expect
+		.poll(async () => (await receivedBytes(page)).join(''))
+		.toBe('1b5b333b337e1b5b393b34751b2c')
 })

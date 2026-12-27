@@ -128,7 +128,7 @@ function startAttachment(
 
 function openWithTargets(
 	socket: FakeSocket,
-	processState: 'process-running' | 'process-exited',
+	processState: 'process-running' | 'not-started' | 'process-exited',
 ): void {
 	socket.open()
 	receive(socket, { type: 'server-ready', protocol: 2 })
@@ -1015,6 +1015,45 @@ describe('client connection state machine', () => {
 			pingCount,
 		)
 	})
+
+	test.each(['process-running', 'not-started'] as const)(
+		'retrying an ended session attaches if the server reports %s',
+		async (processState) => {
+			const socket = await freshSynced()
+			receive(socket, { type: 'exit', exitCode: 0, signal: null })
+			expectEnded()
+
+			window.term?.requestReconnect()
+			await vi.advanceTimersByTimeAsync(0)
+			const retrySocket = currentSocket()
+			expect(retrySocket).not.toBe(socket)
+			openWithTargets(retrySocket, processState)
+			expect(parseSent(retrySocket)).toEqual([
+				expect.objectContaining({ type: 'attach-target', targetId: 'default' }),
+			])
+			expect(getStatus().state).toBe('syncing')
+			// Clearing the old exit flag must also re-enable resize-driven reattach before commit.
+			window.__herdwebResize?.()
+			expect(parseSent(retrySocket).filter((frame) => frame.type === 'attach-target')).toHaveLength(
+				2,
+			)
+			const started = startAttachment(retrySocket)
+			receive(retrySocket, {
+				type: 'snapshot',
+				data: 'live',
+				sessionId: 'live',
+				outputWatermark: 0,
+			})
+			expect(getStatus().state).toBe('synced')
+			expectSessionOverlay('none')
+			window.term?.input('live', true)
+			expect(parseSent(retrySocket).at(-1)).toEqual({
+				type: 'input',
+				attachmentId: started.attachmentId,
+				data: 'live',
+			})
+		},
+	)
 
 	test('retrying an ended session stays ended for an exited target', async () => {
 		const socket = await freshSynced()

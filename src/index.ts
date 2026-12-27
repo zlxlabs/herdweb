@@ -1,4 +1,8 @@
-import { createDefaultActionRegistry, readFontSizeFromStorage } from './actions/registry'
+import {
+	createDefaultActionRegistry,
+	readFontSizeFromStorage,
+	withPasteEncoding,
+} from './actions/registry'
 import { withVoiceComposerEntry } from './config'
 import { createComboPicker } from './controls/combo-picker'
 import { createDpad } from './controls/dpad'
@@ -170,6 +174,7 @@ export function init(
 			let keyboard: KeyboardController | undefined
 			let micController: MicController | undefined
 			let disposeComposerResize: { dispose(): void } | undefined
+			let mobileInitSubscription: { dispose(): void } | undefined
 			const disposeOverlayReadyResize = hooks.on('overlayReady', () => {
 				startupResize.scheduleAfterLayout()
 			})
@@ -181,6 +186,7 @@ export function init(
 				disposeComposerResize?.dispose()
 				micController?.dispose()
 				disposeOverlayReadyResize.dispose()
+				mobileInitSubscription?.dispose()
 				startupResize.dispose()
 				disposeReconnect()
 				window.removeEventListener('pagehide', onPageHide)
@@ -265,6 +271,7 @@ export function init(
 					showToast,
 					toggleSelectMode: selectionMode.toggle,
 				})
+				const actionHooks = withPasteEncoding(hooks)
 				const ctrlModifierState: { toggle: (() => void) | undefined } = { toggle: undefined }
 				const toggleSharedCtrlModifier = (): void => {
 					if (!ctrlModifierState.toggle) {
@@ -282,7 +289,7 @@ export function init(
 					executeAction: (action) => {
 						const isGenerationCurrent = createAttachmentGuard(term)
 						async function sendWithHooks(data: string): Promise<void> {
-							const before = await hooks.runBeforeSendData({
+							const before = await actionHooks.runBeforeSendData({
 								term,
 								config: effectiveConfig,
 								source: 'dpad',
@@ -319,7 +326,7 @@ export function init(
 
 				// Create drawer (needed by toolbar for toggle)
 				const drawer = createDrawer(term, effectiveConfig.drawer.buttons, {
-					hooks,
+					hooks: actionHooks,
 					appConfig: effectiveConfig,
 					actions,
 					toggleCtrlModifier: toggleSharedCtrlModifier,
@@ -347,7 +354,7 @@ export function init(
 					term,
 					effectiveConfig,
 					drawer.open,
-					hooks,
+					actionHooks,
 					actions,
 					comboPicker.open,
 					micController,
@@ -369,7 +376,7 @@ export function init(
 						term,
 						effectiveConfig.floatingButtons,
 						effectiveConfig,
-						hooks,
+						actionHooks,
 						actions,
 						drawer.open,
 						comboPicker.open,
@@ -426,35 +433,36 @@ export function init(
 					},
 				}
 
-				// Mobile init data: send once on load if viewport is narrow enough.
-				// Already inside isMobile() guard (touch detection). widthThreshold adds a
-				// second filter — a wide-viewport touch device (e.g. landscape tablet) may
-				// not want mobile init behaviour.
-				if (config.mobile.initData !== null && window.innerWidth < config.mobile.widthThreshold) {
-					const data = config.mobile.initData
+				await hooks.runOverlayReady({ term, config, mobile })
+				if (disposed || window.innerWidth >= config.mobile.widthThreshold) return
+				let pendingInitData = config.mobile.initData
+				if (pendingInitData === null) return
+
+				// Subscription immediately reports an attachment that synced during overlay setup.
+				mobileInitSubscription = term.onConnectionStatusChange(({ state }) => {
+					if (state !== 'synced' || pendingInitData === null) return
+					const data = pendingInitData
+					pendingInitData = null
 					const isGenerationCurrent = createAttachmentGuard(term)
-					const before = await hooks.runBeforeSendData({
+					if (!term.isConnected()) return
+					const context = {
 						term,
 						config,
 						source: 'mobile-init',
 						actionType: 'send',
 						kbWasOpen: false,
 						data,
-					})
-					if (!before.blocked && isGenerationCurrent()) {
-						sendData(term, before.data)
-						await hooks.runAfterSendData({
-							term,
-							config,
-							source: 'mobile-init',
-							actionType: 'send',
-							kbWasOpen: false,
-							data: before.data,
+					} as const
+					void hooks
+						.runBeforeSendData(context)
+						.then(async (before) => {
+							if (before.blocked || disposed || !isGenerationCurrent() || !term.isConnected())
+								return
+							sendData(term, before.data)
+							await hooks.runAfterSendData({ ...context, data: before.data })
 						})
-					}
-				}
-
-				await hooks.runOverlayReady({ term, config, mobile })
+						.catch((error) => console.error('herdweb: mobile init send failed', error))
+				})
 			} catch (error) {
 				dispose()
 				throw error

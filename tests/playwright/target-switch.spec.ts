@@ -12,6 +12,42 @@ const explicitSingleConfigPath = join(import.meta.dirname, 'target-single.config
 test.describe('explicit target picker (T5)', () => {
 	test.use({ serveOptions: { configPath: explicitConfigPath, command: [] } })
 
+	test('target picker clears blocked restore and survives reconnect', async ({ page }) => {
+		await page.goto('/')
+		await expect(page).toHaveURL(/target=one$/)
+		await page.evaluate(() => {
+			navigator.serviceWorker.dispatchEvent(
+				new MessageEvent('message', {
+					data: { type: 'herdweb-notify-target', targetId: 'missing' },
+				}),
+			)
+		})
+		const restore = page.locator('#herdweb-target-restore')
+		await expect(restore).toBeVisible()
+		await expect(restore).toContainText('"missing"')
+		const badge = page.locator('button.wt-target-badge')
+		await badge.click()
+		await page.locator('.wt-target-picker.open [data-target-id="two"]').click()
+		await expect(restore).toBeHidden()
+		await expect(badge).toHaveText('Two')
+		await expect(page.locator('body')).toContainText('target-two-ready')
+		await expect(page).toHaveURL(/target=two$/)
+
+		const before = await page.evaluate(() => window.term?.getAttachmentId?.())
+		expect(before).toBeTruthy()
+		await page.evaluate(() => window.term?.requestReconnect())
+		await expect
+			.poll(() =>
+				page.evaluate((before) => {
+					const id = window.term?.getAttachmentId?.()
+					return Boolean(id && id !== before && window.term?.isConnected())
+				}, before),
+			)
+			.toBe(true)
+		await expect(restore).toBeHidden()
+		await expect(badge).toHaveText('Two')
+	})
+
 	test('desktop browser shows badge and picker in explicit mode', async ({ browser, serve }) => {
 		const desktopContext = await browser.newContext({
 			viewport: { width: 1280, height: 720 },
