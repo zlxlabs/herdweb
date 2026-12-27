@@ -211,7 +211,24 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 			return
 		}
 
-		const payload = JSON.stringify(event)
+		const { v, id, kind, level, title, body, session, ts } = event
+		const payload = JSON.stringify({
+			v,
+			...(event.v === 2 ? { targetId: event.targetId } : {}),
+			id,
+			kind,
+			level,
+			title,
+			body,
+			session,
+			ts,
+		})
+		if (Buffer.byteLength(payload) > 3993) {
+			console.error(
+				`herdweb: notify push failed payload-too-large bytes=${Buffer.byteLength(payload)} failed=${subs.length}`,
+			)
+			return
+		}
 		const send = deps.sendPush ?? webpush.sendNotification.bind(webpush)
 		const results = await Promise.allSettled(
 			subs.map(async (sub) => {
@@ -231,7 +248,10 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 					return now()
 				} catch (error: unknown) {
 					const statusCode = readStatusCode(error)
-					if (statusCode === 401 || statusCode === 404 || statusCode === 410) {
+					if (statusCode === 401 || statusCode === 403) {
+						console.error(`herdweb: VAPID-AUTH-FAILED status=${statusCode} check VAPID subject`)
+					}
+					if (statusCode === 404 || statusCode === 410) {
 						throw Object.assign(new Error('subscription gone'), { endpoint: sub.endpoint })
 					}
 					throw error

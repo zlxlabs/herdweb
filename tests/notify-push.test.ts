@@ -27,6 +27,14 @@ describe('ensureVapidKeys', () => {
 		rmSync(stateDir, { recursive: true, force: true })
 	})
 
+	test('rejects corrupt keys without overwriting', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		writeFileSync(path, '{broken')
+		expect(() => ensureVapidKeys(stateDir)).toThrow()
+		expect(readFileSync(path, 'utf8')).toBe('{broken')
+	})
+
 	test('generates default subject on fresh stateDir', () => {
 		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
 		const keys = ensureVapidKeys(stateDir)

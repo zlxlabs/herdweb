@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import webpush from 'web-push'
 import { ensureStateDir, readJsonFile, writeJsonFileAtomic } from './state'
@@ -42,7 +43,28 @@ export function ensureVapidKeys(stateDir: string, override?: VapidConfig): Vapid
 		return keys
 	}
 
-	const existing = readJsonFile<VapidKeys>(path)
+	let existing: VapidKeys | undefined
+	try {
+		const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
+		if (
+			typeof value !== 'object' ||
+			value === null ||
+			!('publicKey' in value) ||
+			typeof value.publicKey !== 'string' ||
+			!value.publicKey ||
+			!('privateKey' in value) ||
+			typeof value.privateKey !== 'string' ||
+			!value.privateKey ||
+			('subject' in value && (typeof value.subject !== 'string' || !value.subject))
+		) {
+			throw new Error('invalid fields')
+		}
+		existing = value as VapidKeys
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+			throw new Error(`Invalid VAPID file ${path}`, { cause: error })
+		}
+	}
 	if (existing?.publicKey && existing?.privateKey) {
 		const subject = override?.subject ?? existing.subject ?? DEFAULT_VAPID_SUBJECT
 		const keys: VapidKeys = {

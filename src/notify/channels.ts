@@ -120,8 +120,33 @@ async function deliverChannel(
 		if (response.ok) {
 			if (channel.type === 'wecom') {
 				const errcode = await readWecomErrcode(response)
-				if (errcode !== undefined && errcode !== 0) {
-					console.log(channelLogLine(channel, event, host, 'failed', `errcode=${errcode}`))
+				if (errcode !== 0) {
+					console.log(
+						channelLogLine(
+							channel,
+							event,
+							host,
+							'failed',
+							errcode === undefined ? 'detail=unparsable' : `errcode=${errcode}`,
+						),
+					)
+					return
+				}
+			}
+			if (channel.type === 'message-pusher') {
+				let parsed: unknown
+				try {
+					parsed = JSON.parse(await response.text())
+				} catch {
+					console.log(channelLogLine(channel, event, host, 'failed', 'detail=unparsable'))
+					return
+				}
+				if (!isRecord(parsed) || parsed.success !== true) {
+					const detail =
+						isRecord(parsed) && typeof parsed.message === 'string'
+							? parsed.message.slice(0, 120).replace(/[\r\n]/g, ' ')
+							: 'invalid-success'
+					console.log(channelLogLine(channel, event, host, 'failed', `detail=${detail}`))
 					return
 				}
 			}
