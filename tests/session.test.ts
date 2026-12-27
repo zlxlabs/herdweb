@@ -300,13 +300,8 @@ describe('SharedTerminalSession', () => {
 	})
 
 	test('attach resize settles PTY and mirror before the snapshot is delivered', async () => {
-		const session = new SharedTerminalSession([
-			'bash',
-			'--norc',
-			'--noprofile',
-			'-lc',
-			'printf "attach-size-marker"; sleep 5',
-		])
+		// Exercise the geometry handshake without a racing PTY startup banner.
+		const session = new SharedTerminalSession(['sleep', '5'])
 		const recorder = createClientRecorder()
 
 		try {
