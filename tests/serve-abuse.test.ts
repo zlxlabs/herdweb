@@ -398,6 +398,8 @@ describe('serve websocket hardening', () => {
 			expect(await waitForJsonMessage(healthy, 1_000, isType('exit'))).toMatchObject({
 				exitCode: 0,
 			})
+			// Also check HTTP: the service staying alive is not enough if the response is corrupted.
+			expect((await fetch(`http://127.0.0.1:${port}`)).ok).toBe(true)
 			const peer = await openSocket(port)
 			sockets.push(peer)
 			sendJson(peer, { type: 'ping', nonce: 'after-pty-exit' })
