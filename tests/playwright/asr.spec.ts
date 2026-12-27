@@ -236,6 +236,57 @@ test.describe('Voice composer tap-to-toggle input', () => {
 	})
 })
 
+test('ASR connection failures still allow manual Send and a draft-preserving Mic retry', async ({
+	page,
+	serve,
+}) => {
+	// Keep capture pending so the routed socket deterministically fails before any partial arrives.
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'mediaDevices', {
+			configurable: true,
+			value: { getUserMedia: () => new Promise<MediaStream>(() => {}) },
+		})
+	})
+	let failedConnections = 0
+	await page.routeWebSocket('wss://openspeech.bytedance.com/**', (socket) => {
+		socket.onMessage((message) => {
+			if (frameType(message).type !== 1) return
+			failedConnections++
+			void socket.close({ code: 1011, reason: 'fixture connection failure' })
+		})
+	})
+	await page.goto(serve.url)
+	await expect.poll(() => page.evaluate(() => window.term?.isConnected())).toBe(true)
+	await page.locator('[data-herdweb-action="voice-input"]').click()
+	const composer = page.getByRole('dialog', { name: 'Voice composer' })
+	const mic = composer.getByRole('button', { name: 'Toggle microphone' })
+	const input = composer.getByRole('textbox')
+	const errorMessage = composer.getByText(
+		'Voice service connection failed. Check the key and network.',
+	)
+
+	await mic.click()
+	await expect(errorMessage).toBeVisible()
+	await expect(input).toHaveValue('')
+	await input.fill("printf '%s%s\\n' VOICE-RECOVERY -OK")
+	await composer.getByRole('button', { name: 'Send', exact: true }).click()
+	await expect(page.locator('#terminal .xterm-rows')).toContainText('VOICE-RECOVERY-OK')
+	await expect(input).toHaveValue('')
+
+	await mic.click()
+	await expect(errorMessage).toBeVisible()
+	const draft = 'Keep this typed draft when retrying the microphone.'
+	await input.fill(draft)
+	const readDraft = () => page.evaluate(() => localStorage.getItem('herdweb:composer:v1:/:default'))
+	const stored = await readDraft()
+	expect(JSON.parse(stored ?? '')).toEqual({ version: 1, draft, pending: null })
+	await mic.click()
+	await expect.poll(() => failedConnections).toBe(3)
+	await expect(errorMessage).toBeVisible()
+	await expect(input).toHaveValue(draft)
+	expect(await readDraft()).toBe(stored)
+})
+
 test.describe('Mic tap-to-toggle capability degradation', () => {
 	test('webkit hides voice input when getUserMedia is unavailable', async ({
 		page,

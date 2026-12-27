@@ -453,12 +453,12 @@ function rawServerResponse(payload: string, final = false): ArrayBuffer {
 	return bytes.buffer
 }
 
-function providerErrorFrame(): ArrayBuffer {
-	const payload = new TextEncoder().encode('{"error":"provider"}')
+function providerErrorFrame(text = '{"error":"provider"}', code = 45000151): ArrayBuffer {
+	const payload = new TextEncoder().encode(text)
 	const bytes = new Uint8Array(12 + payload.byteLength)
 	bytes.set([0x11, 0xf0, 0x10, 0])
 	const view = new DataView(bytes.buffer)
-	view.setUint32(4, 45000151)
+	view.setUint32(4, code)
 	view.setUint32(8, payload.byteLength)
 	bytes.set(payload, 12)
 	return bytes.buffer
@@ -555,6 +555,74 @@ describe('DoubaoEngine', () => {
 		await engine.stop()
 		expect(errors).toContain('provider-error')
 		await server.close()
+	})
+
+	test.each([
+		{
+			name: 'real concurrency error',
+			data: readAsrFixture(
+				'012-recv-server-frame.hex',
+				'tests/fixtures/asr/20260819T052613808Z-query-seedasr-concurrent-40a7884a',
+			),
+			reason: 'quota exceeded for types: concurrency',
+			truncated: false,
+		},
+		{
+			name: 'non-JSON error with credentials and an overlong diagnostic',
+			data: new Uint8Array(
+				providerErrorFrame(
+					`denied: Authorization: Bearer sk-header, apiKey=sk-sentinel ${'x'.repeat(256)} body too short`,
+					45000292,
+				),
+			),
+			reason: '[redacted]',
+			truncated: true,
+		},
+		{
+			name: 'JSON error with nested credentials',
+			data: new Uint8Array(
+				providerErrorFrame(
+					'{"error":"body too short","echo":{"apiKey":"sk-sentinel","Authorization":"Bearer sk-nested"}}',
+					45000292,
+				),
+			),
+			reason: 'body too short',
+			truncated: false,
+		},
+	])('logs only bounded safe diagnostics for $name', async ({ data, reason, truncated }) => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const socket = new EpochSocket(false)
+			const engine = new DoubaoEngine({
+				apiKey: 'sk-sentinel',
+				resourceId: 'volc.seedasr.sauc.duration',
+				websocketFactory: () => socket,
+				capture: new FakeCapture(),
+			})
+			const onError = vi.fn()
+			engine.onError(onError)
+			const start = engine.start()
+			socket.triggerMessage(data)
+			await expect(start).rejects.toThrow(/^ASR websocket lifecycle cancelled$/)
+			await engine.stop()
+			expect(onError.mock.calls).toEqual([['provider-error']])
+			expect(log.mock.calls).toEqual([
+				[
+					'DOUBAO-PROVIDER-ERROR',
+					{
+						errorCode: 45000292,
+						reason,
+						payloadBytes: data.byteLength - 12,
+						truncated,
+					},
+				],
+			])
+			expect(JSON.stringify([...log.mock.calls, ...onError.mock.calls])).not.toMatch(
+				/sk-|apiKey|Authorization/i,
+			)
+		} finally {
+			log.mockRestore()
+		}
 	})
 
 	test('rejects an unauthorised query before websocket open', async () => {
@@ -897,6 +965,33 @@ describe('DoubaoEngine', () => {
 
 		expect(capture.stopped).toBe(true)
 		expect(socket.readyState).toBe(3)
+	})
+
+	test('times out a stalled websocket handshake at five seconds without starting capture', async () => {
+		vi.useFakeTimers()
+		try {
+			const socket = new EpochSocket(false)
+			const capture = new FakeCapture()
+			const engine = new DoubaoEngine({
+				apiKey: 'test-api-key',
+				resourceId: 'volc.seedasr.sauc.duration',
+				websocketFactory: () => socket,
+				capture,
+			})
+			const onError = vi.fn()
+			engine.onError(onError)
+			const rejected = expect(engine.start()).rejects.toThrow('ASR websocket handshake timed out')
+			await vi.advanceTimersByTimeAsync(4_999)
+			expect(onError).not.toHaveBeenCalled()
+			await vi.advanceTimersByTimeAsync(1)
+			await rejected
+			await engine.stop()
+			expect(onError.mock.calls).toEqual([['connection-failed']])
+			expect(socket.readyState).toBe(3)
+			expect(capture.started).toBe(false)
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 
 	test('reports handshake close and reaches idle without starting capture', async () => {

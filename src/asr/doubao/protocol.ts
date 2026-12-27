@@ -47,7 +47,6 @@ interface DecodedErrorFrame {
 	readonly errorCode: number
 	readonly payload: Uint8Array
 	readonly payloadText: string
-	readonly json: unknown
 }
 
 type DecodedFrame =
@@ -181,10 +180,14 @@ function validateHeader(bytes: Uint8Array): {
 } {
 	if (bytes.byteLength < 4) malformed('header is truncated')
 	if (bytes[0] !== 0x11) malformed('unsupported version or header size')
-	if (bytes[2] !== 0x10 || bytes[3] !== 0) malformed('unsupported serialization or compression')
 	const messageByte = bytes[1]
 	if (messageByte === undefined) malformed('missing message type')
-	return { messageType: messageByte >> 4, flags: messageByte & 0x0f }
+	const messageType = messageByte >> 4
+	const rawError = messageType === SAUC_MESSAGE.error && bytes[2] === 0x00
+	if ((!rawError && bytes[2] !== 0x10) || bytes[3] !== 0) {
+		malformed('unsupported serialization or compression')
+	}
+	return { messageType, flags: messageByte & 0x0f }
 }
 
 function decodeFullRequest(bytes: Uint8Array, flags: number): DecodedFullRequest {
@@ -221,8 +224,13 @@ function decodeError(bytes: Uint8Array, flags: number): DecodedErrorFrame {
 	if (bytes.byteLength < 12) malformed('error frame is truncated')
 	const errorCode = readUint32(bytes, 4)
 	const payload = payloadSlice(bytes, 8)
-	const parsed = parseJson(payload)
-	return { kind: 'error', flags: 0, errorCode, payload, ...parsed }
+	return {
+		kind: 'error',
+		flags: 0,
+		errorCode,
+		payload,
+		payloadText: new TextDecoder().decode(payload),
+	}
 }
 
 /** Decode a SAUC frame and reject malformed or unsupported wire bytes. */
