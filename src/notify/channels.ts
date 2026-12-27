@@ -143,10 +143,8 @@ async function deliverChannel(
 				}
 				if (!isRecord(parsed) || parsed.success !== true) {
 					const detail =
-						isRecord(parsed) && typeof parsed.message === 'string'
-							? parsed.message.slice(0, 120).replace(/[\r\n]/g, ' ')
-							: 'invalid-success'
-					console.log(channelLogLine(channel, event, host, 'failed', `detail=${detail}`))
+						isRecord(parsed) && 'success' in parsed ? 'success=false' : 'invalid-success'
+					console.log(channelLogLine(channel, event, host, 'failed', detail))
 					return
 				}
 			}

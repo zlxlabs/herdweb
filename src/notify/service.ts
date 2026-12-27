@@ -35,8 +35,12 @@ function readStatusCode(error: unknown): number | undefined {
 	return error.statusCode
 }
 
-function isSubscriptionGoneReason(reason: unknown): reason is { endpoint: string } {
-	return isRecord(reason) && typeof reason.endpoint === 'string'
+/** Sentinel thrown only by pushToAll for 404/410; never derived from upstream error shape. */
+class SubscriptionGoneError extends Error {
+	constructor() {
+		super('subscription gone')
+		this.name = 'SubscriptionGoneError'
+	}
 }
 
 function formatEndpointForLog(endpoint: string): string {
@@ -252,7 +256,7 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 						console.error(`herdweb: VAPID-AUTH-FAILED status=${statusCode} check VAPID subject`)
 					}
 					if (statusCode === 404 || statusCode === 410) {
-						throw Object.assign(new Error('subscription gone'), { endpoint: sub.endpoint })
+						throw new SubscriptionGoneError()
 					}
 					throw error
 				}
@@ -274,10 +278,10 @@ export function createNotifyService(deps: NotifyServiceDeps): NotifyService {
 			}
 			if (result.status === 'rejected') {
 				const reason = result.reason
-				if (isSubscriptionGoneReason(reason)) {
-					deltas.set(reason.endpoint, { snapshot: sub, remove: true })
+				if (reason instanceof SubscriptionGoneError) {
+					deltas.set(sub.endpoint, { snapshot: sub, remove: true })
 					console.log(
-						`herdweb: notify subscription removed (stale ) → ${formatEndpointForLog(reason.endpoint)}`,
+						`herdweb: notify subscription removed (stale ) → ${formatEndpointForLog(sub.endpoint)}`,
 					)
 				} else {
 					const status = readStatusCode(reason)
