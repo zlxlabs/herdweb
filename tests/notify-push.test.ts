@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import webpush from 'web-push'
 import { parseNotifyEvent } from '../src/notify/events'
 import {
 	DEFAULT_VAPID_SUBJECT,
@@ -27,6 +28,97 @@ describe('ensureVapidKeys', () => {
 		rmSync(stateDir, { recursive: true, force: true })
 	})
 
+	test('rejects corrupt keys without overwriting', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		writeFileSync(path, '{broken')
+		expect(() => ensureVapidKeys(stateDir)).toThrow()
+		expect(() => ensureVapidKeys(stateDir, { publicKey: 'new', privateKey: 'new' })).toThrow()
+		expect(readFileSync(path, 'utf8')).toBe('{broken')
+	})
+
+	test.each([
+		'{}',
+		'{"publicKey":3,"privateKey":"x"}',
+		JSON.stringify({ publicKey: 'disk-pub', privateKey: 'disk-priv' }),
+		JSON.stringify({
+			publicKey: Buffer.alloc(65, 1).toString('base64url'),
+			privateKey: webpush.generateVAPIDKeys().privateKey,
+		}),
+		JSON.stringify({
+			publicKey: webpush.generateVAPIDKeys().publicKey,
+			privateKey: Buffer.alloc(31, 1).toString('base64url'),
+		}),
+		JSON.stringify({
+			publicKey: webpush.generateVAPIDKeys().publicKey,
+			privateKey: webpush.generateVAPIDKeys().privateKey,
+		}),
+		JSON.stringify({
+			publicKey: webpush.generateVAPIDKeys().publicKey,
+			privateKey: Buffer.alloc(32).toString('base64url'),
+		}),
+		JSON.stringify({ ...webpush.generateVAPIDKeys(), subject: '' }),
+	])('rejects invalid key fields %s', (contents) => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		writeFileSync(path, contents)
+		expect(() => ensureVapidKeys(stateDir)).toThrow()
+		expect(readFileSync(path, 'utf8')).toBe(contents)
+	})
+
+	test('accepts stored keypair with base64url padding', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		const generated = webpush.generateVAPIDKeys()
+		const padded = {
+			publicKey: `${generated.publicKey}=`,
+			privateKey: `${generated.privateKey}=`,
+			subject: 'mailto:padded@mydomain.com',
+		}
+		writeFileSync(path, JSON.stringify(padded), { mode: 0o600 })
+		const keys = ensureVapidKeys(stateDir)
+		expect(keys.publicKey).toBe(padded.publicKey)
+		expect(keys.privateKey).toBe(padded.privateKey)
+		expect(keys.subject).toBe('mailto:padded@mydomain.com')
+	})
+
+	test('rejects mismatched override keypair without overwriting stored file', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		const stored = webpush.generateVAPIDKeys()
+		const original = JSON.stringify({ ...stored, subject: 'mailto:keep@mydomain.com' })
+		writeFileSync(path, original, { mode: 0o600 })
+		const other = webpush.generateVAPIDKeys()
+		expect(() =>
+			ensureVapidKeys(stateDir, {
+				publicKey: stored.publicKey,
+				privateKey: other.privateKey,
+			}),
+		).toThrow()
+		expect(readFileSync(path, 'utf8')).toBe(original)
+	})
+
+	test('rejects invalid override keypair on fresh stateDir without writing', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		expect(() =>
+			ensureVapidKeys(stateDir, { publicKey: 'not-a-key', privateKey: 'not-a-key' }),
+		).toThrow()
+		expect(existsSync(path)).toBe(false)
+	})
+
+	test('accepts valid override keypair and persists it', () => {
+		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
+		const path = join(stateDir, 'vapid.json')
+		const generated = webpush.generateVAPIDKeys()
+		const keys = ensureVapidKeys(stateDir, {
+			...generated,
+			subject: 'mailto:rotate@mydomain.com',
+		})
+		expect(keys).toEqual({ ...generated, subject: 'mailto:rotate@mydomain.com' })
+		expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(keys)
+	})
+
 	test('generates default subject on fresh stateDir', () => {
 		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
 		const keys = ensureVapidKeys(stateDir)
@@ -43,46 +135,43 @@ describe('ensureVapidKeys', () => {
 		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
 		const diskPath = join(stateDir, 'vapid.json')
 		const diskKeys = {
-			publicKey: 'disk-pub',
-			privateKey: 'disk-priv',
+			...webpush.generateVAPIDKeys(),
 			subject: 'mailto:herdweb@localhost',
 		}
 		writeFileSync(diskPath, JSON.stringify(diskKeys), { mode: 0o600 })
 		const keys = ensureVapidKeys(stateDir, { subject: 'mailto:ops@mydomain.com' })
-		expect(keys.publicKey).toBe('disk-pub')
-		expect(keys.privateKey).toBe('disk-priv')
+		expect(keys.publicKey).toBe(diskKeys.publicKey)
+		expect(keys.privateKey).toBe(diskKeys.privateKey)
 		expect(keys.subject).toBe('mailto:ops@mydomain.com')
 		const disk = JSON.parse(readFileSync(diskPath, 'utf-8'))
 		expect(disk.subject).toBe('mailto:ops@mydomain.com')
-		expect(disk.publicKey).toBe('disk-pub')
+		expect(disk.publicKey).toBe(diskKeys.publicKey)
 	})
 
 	test('returns disk subject when no override', () => {
 		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
 		const diskPath = join(stateDir, 'vapid.json')
 		const diskKeys = {
-			publicKey: 'disk-pub',
-			privateKey: 'disk-priv',
+			...webpush.generateVAPIDKeys(),
 			subject: 'mailto:stored@mydomain.com',
 		}
 		writeFileSync(diskPath, JSON.stringify(diskKeys), { mode: 0o600 })
 		const keys = ensureVapidKeys(stateDir)
 		expect(keys.subject).toBe('mailto:stored@mydomain.com')
-		expect(keys.publicKey).toBe('disk-pub')
+		expect(keys.publicKey).toBe(diskKeys.publicKey)
 	})
 
 	test('subject-only override keeps disk keypair', () => {
 		stateDir = mkdtempSync(join(tmpdir(), 'herdweb-vapid-'))
 		const diskPath = join(stateDir, 'vapid.json')
 		const diskKeys = {
-			publicKey: 'keep-pub',
-			privateKey: 'keep-priv',
+			...webpush.generateVAPIDKeys(),
 			subject: 'mailto:herdweb@localhost',
 		}
 		writeFileSync(diskPath, JSON.stringify(diskKeys), { mode: 0o600 })
 		const keys = ensureVapidKeys(stateDir, { subject: 'mailto:admin@example.com' })
-		expect(keys.publicKey).toBe('keep-pub')
-		expect(keys.privateKey).toBe('keep-priv')
+		expect(keys.publicKey).toBe(diskKeys.publicKey)
+		expect(keys.privateKey).toBe(diskKeys.privateKey)
 		expect(keys.subject).toBe('mailto:admin@example.com')
 	})
 })

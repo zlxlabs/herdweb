@@ -241,7 +241,9 @@ describe('notify channel delivery isolation', () => {
 		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 		const fetchMock = vi.fn()
 		fetchMock
-			.mockResolvedValueOnce(new Response(null, { status: 202 }))
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ errcode: 0, success: true }), { status: 202 }),
+			)
 			.mockResolvedValueOnce(new Response(null, { status: 503 }))
 		vi.stubGlobal('fetch', fetchMock)
 
@@ -372,11 +374,11 @@ describe('notify channel delivery isolation', () => {
 	})
 
 	test.each([
-		['errcode 0', JSON.stringify({ errcode: 0 }), 'wecom'],
-		['non-json body', 'not-json', 'wecom'],
-		['missing errcode field', JSON.stringify({ errmsg: 'ok' }), 'wecom'],
-		['webhook ignores errcode', JSON.stringify({ errcode: 93017 }), 'webhook'],
-	] as const)('HTTP 200 %s stays delivered', async (_name, body, type) => {
+		['errcode 0', JSON.stringify({ errcode: 0 }), 'wecom', 'delivered'],
+		['non-json body', 'not-json', 'wecom', 'failed'],
+		['missing errcode field', JSON.stringify({ errmsg: 'ok' }), 'wecom', 'failed'],
+		['webhook ignores errcode', JSON.stringify({ errcode: 93017 }), 'webhook', 'delivered'],
+	] as const)('HTTP 200 %s uses business status', async (_name, body, type, expected) => {
 		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 		vi.stubGlobal(
 			'fetch',
@@ -388,7 +390,7 @@ describe('notify channel delivery isolation', () => {
 				: 'https://hook.example.com/events'
 		await sendNotifyChannels([{ type, url } as const], event)
 		const line = String(logSpy.mock.calls[0]?.[0])
-		expect(line).toContain('delivered')
+		expect(line).toContain(expected)
 		expect(line).toContain('kind=done')
 		expect(line).toContain('id=event-1')
 		expect(line).not.toContain('errcode=')
