@@ -241,7 +241,9 @@ describe('notify channel delivery isolation', () => {
 		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
 		const fetchMock = vi.fn()
 		fetchMock
-			.mockResolvedValueOnce(new Response(null, { status: 202 }))
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ errcode: 0, success: true }), { status: 202 }),
+			)
 			.mockResolvedValueOnce(new Response(null, { status: 503 }))
 		vi.stubGlobal('fetch', fetchMock)
 

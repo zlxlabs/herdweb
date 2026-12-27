@@ -32,17 +32,6 @@ export function ensureVapidKeys(stateDir: string, override?: VapidConfig): Vapid
 	ensureStateDir(stateDir)
 	const path = join(stateDir, VAPID_FILE)
 
-	if (override?.publicKey && override?.privateKey) {
-		const subject = override.subject ?? DEFAULT_VAPID_SUBJECT
-		const keys: VapidKeys = {
-			publicKey: override.publicKey,
-			privateKey: override.privateKey,
-			subject,
-		}
-		writeJsonFileAtomic(path, keys, 0o600)
-		return keys
-	}
-
 	let existing: VapidKeys | undefined
 	try {
 		const value: unknown = JSON.parse(readFileSync(path, 'utf8'))
@@ -64,6 +53,15 @@ export function ensureVapidKeys(stateDir: string, override?: VapidConfig): Vapid
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
 			throw new Error(`Invalid VAPID file ${path}`, { cause: error })
 		}
+	}
+	if (override?.publicKey && override?.privateKey) {
+		const keys: VapidKeys = {
+			publicKey: override.publicKey,
+			privateKey: override.privateKey,
+			subject: override.subject ?? DEFAULT_VAPID_SUBJECT,
+		}
+		writeJsonFileAtomic(path, keys, 0o600)
+		return keys
 	}
 	if (existing?.publicKey && existing?.privateKey) {
 		const subject = override?.subject ?? existing.subject ?? DEFAULT_VAPID_SUBJECT

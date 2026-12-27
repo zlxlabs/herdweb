@@ -32,6 +32,7 @@ describe('ensureVapidKeys', () => {
 		const path = join(stateDir, 'vapid.json')
 		writeFileSync(path, '{broken')
 		expect(() => ensureVapidKeys(stateDir)).toThrow()
+		expect(() => ensureVapidKeys(stateDir, { publicKey: 'new', privateKey: 'new' })).toThrow()
 		expect(readFileSync(path, 'utf8')).toBe('{broken')
 	})
 

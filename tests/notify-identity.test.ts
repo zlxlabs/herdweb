@@ -71,7 +71,9 @@ test('restart and session end for the same target and start time each persist an
 	expect(readFileSync(join(stateDir, 'events.jsonl'), 'utf8')).toBe(
 		`${JSON.stringify(restart)}\n${JSON.stringify(end)}\n`,
 	)
-	expect(pushed()).toEqual([restart, end])
+	expect(pushed()).toEqual(
+		[restart, { ...end, reason: undefined }].map((e) => JSON.parse(JSON.stringify(e))),
+	)
 })
 
 test('dedup requires the same target, kind and id', () => {
@@ -105,9 +107,11 @@ test('beta absence does not release alpha presence deferral in the same named se
 	for (const event of [beta, alpha]) expect(service.dispatchEvent(event).outcome).toBe('deferred')
 	expect(pushed()).toEqual([])
 	service.dispatchEvent({ ...beta, id: 'beta-away', presence: 'likely-away', level: 'fyi' })
-	expect(pushed()).toEqual([beta])
+	const { presence: _betaPresence, ...projectedBeta } = beta
+	const { presence: _alphaPresence, ...projectedAlpha } = alpha
+	expect(pushed()).toEqual([projectedBeta])
 	vi.advanceTimersByTime(PRESENCE_DEFER_MS)
-	expect(pushed()).toEqual([beta, alpha])
+	expect(pushed()).toEqual([projectedBeta, projectedAlpha])
 })
 
 const v1 = { v: 1, title: 'T', ts: base.ts } as const
@@ -141,7 +145,8 @@ test('v1 explicit default absence immediately releases an asking with omitted se
 		presence: 'likely-away',
 		level: 'fyi',
 	})
-	expect(pushed()).toEqual([asking])
+	const { presence: _presence, ...projected } = asking
+	expect(pushed()).toEqual([projected])
 	vi.advanceTimersByTime(PRESENCE_DEFER_MS)
-	expect(pushed()).toEqual([asking])
+	expect(pushed()).toEqual([projected])
 })
