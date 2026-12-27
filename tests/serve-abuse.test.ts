@@ -398,7 +398,12 @@ describe('serve websocket hardening', () => {
 			expect(await waitForJsonMessage(healthy, 1_000, isType('exit'))).toMatchObject({
 				exitCode: 0,
 			})
-			expect((await fetch(`http://127.0.0.1:${port}`)).ok).toBe(true)
+			const peer = await openSocket(port)
+			sockets.push(peer)
+			sendJson(peer, { type: 'ping', nonce: 'after-pty-exit' })
+			expect(await waitForJsonMessage(peer, 1_000, isType('pong'))).toMatchObject({
+				nonce: 'after-pty-exit',
+			})
 		} finally {
 			for (const ws of sockets) ws.terminate()
 			proc.kill('SIGTERM')
