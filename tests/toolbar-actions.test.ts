@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { defaultConfig, defineConfig } from '../src/config'
 import { createDrawer } from '../src/drawer/drawer'
 import { createHookRegistry } from '../src/hooks/registry'
@@ -25,9 +25,21 @@ afterEach(() => {
 })
 
 describe('toolbar action behaviour', () => {
-	test('paste does not consume ctrl sticky modifier', async () => {
-		const term = mockTerminalWithSent()
+	test.each([
+		{ bracketed: false, clipboard: 'a\r\nb\tc\nd', data: 'a\rb\tc\rd' },
+		{
+			bracketed: true,
+			clipboard: 'a\r\nb\tc\x1b[201~\nd',
+			data: '\x1b[200~a\rb\tc\rd\x1b[201~',
+		},
+	])('paste mode=$bracketed preserves sticky Ctrl', async ({ bracketed, clipboard, data }) => {
+		const term = { ...mockTerminalWithSent(), isBracketedPasteActive: () => bracketed }
 		const hooks = createHookRegistry()
+		const pasted: string[] = []
+		hooks.on('beforeSendData', ({ actionType, data }) => {
+			if (actionType === 'paste') pasted.push(data)
+			return undefined
+		})
 		const config = defineConfig({
 			toolbar: {
 				row1: [
@@ -57,7 +69,7 @@ describe('toolbar action behaviour', () => {
 
 		Object.defineProperty(navigator, 'clipboard', {
 			value: {
-				readText: async () => 'abc',
+				readText: async () => clipboard,
 			},
 			configurable: true,
 		})
@@ -66,11 +78,10 @@ describe('toolbar action behaviour', () => {
 
 		findButtonByLabel(toolbar, 'Ctrl').click()
 		findButtonByLabel(toolbar, 'Paste').click()
-		await new Promise((resolve) => setTimeout(resolve, 0))
+		await vi.waitFor(() => expect(term.sent).toEqual([data]))
+		expect(pasted).toEqual([data])
 		findButtonByLabel(toolbar, 'q').click()
-		await new Promise((resolve) => setTimeout(resolve, 0))
-
-		expect(term.sent).toEqual(['abc', '\x11'])
+		await vi.waitFor(() => expect(term.sent).toEqual([data, '\x11']))
 	})
 
 	test('the default drawer Ctrl+] button sends a bare Ctrl+] byte on every tap', async () => {

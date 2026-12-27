@@ -170,6 +170,7 @@ export function init(
 			let keyboard: KeyboardController | undefined
 			let micController: MicController | undefined
 			let disposeComposerResize: { dispose(): void } | undefined
+			let mobileInitSubscription: { dispose(): void } | undefined
 			const disposeOverlayReadyResize = hooks.on('overlayReady', () => {
 				startupResize.scheduleAfterLayout()
 			})
@@ -181,6 +182,7 @@ export function init(
 				disposeComposerResize?.dispose()
 				micController?.dispose()
 				disposeOverlayReadyResize.dispose()
+				mobileInitSubscription?.dispose()
 				startupResize.dispose()
 				disposeReconnect()
 				window.removeEventListener('pagehide', onPageHide)
@@ -195,6 +197,35 @@ export function init(
 			window.addEventListener('pagehide', onPageHide)
 
 			try {
+				let pendingInitData =
+					mobile && window.innerWidth < config.mobile.widthThreshold ? config.mobile.initData : null
+				if (pendingInitData !== null) {
+					// Observe the first committed attachment even if overlay hooks are still pending.
+					mobileInitSubscription = term.onConnectionStatusChange(({ state }) => {
+						if (state !== 'synced' || pendingInitData === null) return
+						const data = pendingInitData
+						pendingInitData = null
+						const isGenerationCurrent = createAttachmentGuard(term)
+						if (!term.isConnected()) return
+						const context = {
+							term,
+							config,
+							source: 'mobile-init',
+							actionType: 'send',
+							kbWasOpen: false,
+							data,
+						} as const
+						void hooks
+							.runBeforeSendData(context)
+							.then(async (before) => {
+								if (before.blocked || disposed || !isGenerationCurrent() || !term.isConnected())
+									return
+								sendData(term, before.data)
+								await hooks.runAfterSendData({ ...context, data: before.data })
+							})
+							.catch((error) => console.error('herdweb: mobile init send failed', error))
+					})
+				}
 				await hooks.runOverlayInitStart({ term, config, mobile })
 
 				document.title = `${config.name} · ${location.hostname.replace(/\..*/, '')}`
@@ -424,34 +455,6 @@ export function init(
 						composerOpenChange?.dispose()
 						composerHeightChange?.dispose()
 					},
-				}
-
-				// Mobile init data: send once on load if viewport is narrow enough.
-				// Already inside isMobile() guard (touch detection). widthThreshold adds a
-				// second filter — a wide-viewport touch device (e.g. landscape tablet) may
-				// not want mobile init behaviour.
-				if (config.mobile.initData !== null && window.innerWidth < config.mobile.widthThreshold) {
-					const data = config.mobile.initData
-					const isGenerationCurrent = createAttachmentGuard(term)
-					const before = await hooks.runBeforeSendData({
-						term,
-						config,
-						source: 'mobile-init',
-						actionType: 'send',
-						kbWasOpen: false,
-						data,
-					})
-					if (!before.blocked && isGenerationCurrent()) {
-						sendData(term, before.data)
-						await hooks.runAfterSendData({
-							term,
-							config,
-							source: 'mobile-init',
-							actionType: 'send',
-							kbWasOpen: false,
-							data: before.data,
-						})
-					}
 				}
 
 				await hooks.runOverlayReady({ term, config, mobile })

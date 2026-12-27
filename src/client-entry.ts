@@ -160,6 +160,9 @@ function createTermBridge(
 				mouseService.activeEncoding === 'SGR'
 			)
 		},
+		isBracketedPasteActive() {
+			return term.modes.bracketedPasteMode
+		},
 		get buffer() {
 			return {
 				active: {
@@ -455,12 +458,14 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 		for (const listener of targetListeners) listener()
 	}
 
+	function clearRestoreBlocked(): void {
+		restoreBlockedReason = null
+		if (restoreOverlay) restoreOverlay.element.style.display = 'none'
+	}
+
 	function showRestoreBlocked(reason: string): void {
 		restoreBlockedReason = reason
-		restoreOverlay ??= createTargetRestoreOverlay((chosenId) => {
-			restoreBlockedReason = null
-			selectTarget(chosenId)
-		})
+		restoreOverlay ??= createTargetRestoreOverlay(selectTarget)
 		if (!restoreOverlay.element.isConnected) document.body.appendChild(restoreOverlay.element)
 		restoreOverlay.show(reason, targets)
 	}
@@ -490,6 +495,7 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 	}
 
 	function selectTarget(nextTargetId: string): void {
+		clearRestoreBlocked()
 		if (!targets.some((target) => target.id === nextTargetId)) return
 		if (nextTargetId === selectedTargetId && connectionStatus.state === 'synced') return
 		selectedTargetId = nextTargetId
@@ -929,10 +935,10 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 				notifyTargetsChange()
 				if (
 					message.target.processState !== 'process-exited' ||
-					(targetId !== null && targetId !== message.target.id)
+					targetId === null ||
+					targetId !== message.target.id
 				)
 					return
-				targetId = message.target.id
 				enterTargetEnded()
 				return
 			}
@@ -953,11 +959,12 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 				if (chosenId === null) return
 				const chosen = targets.find((target) => target.id === chosenId)
 				if (!chosen) return
-				if (exitReceived || chosen.processState === 'process-exited') {
+				if (chosen.processState === 'process-exited') {
 					targetId = chosen.id
 					enterTargetEnded()
 					return
 				}
+				exitReceived = false
 				beginAttach(myEpoch, chosen.id, term.cols, term.rows)
 				return
 			}
@@ -985,10 +992,9 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 				}
 				notSentNoticeShown = false
 				lastProvenFreshAt = Date.now()
-				if (exitReceived) {
-					exitReceived = false
-					if (statusOverlay) statusOverlay.element.style.display = 'none'
-				}
+				exitReceived = false
+				if (statusOverlay) statusOverlay.element.style.display = 'none'
+				clearRestoreBlocked()
 				// The commit is the only point where a choice becomes durable:
 				// snapshot-applied alone never persists lastTargetId or the URL.
 				// Single mode persists nothing — there is no choice to restore.
@@ -1098,18 +1104,11 @@ function main(config: ClientConfigProjection, version: string | undefined): void
 
 	function connect(): void {
 		if (pageHidden) return
-		clearHiddenSuspendGrace()
-		currentEpoch += 1
+		invalidateConnection()
 		const myEpoch = currentEpoch
-		clearConnectionTimers()
-		stopHeartbeat()
 		const previousSocket = socket
 		socket = null
 		previousSocket?.close()
-		snapshotLoaded = false
-		snapshotApplying = false
-		sessionId = null
-		clearPendingOutput()
 		setConnectionStatus('reconnecting')
 
 		const nextSocket = new WebSocket(createSocketUrl())

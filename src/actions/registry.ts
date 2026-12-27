@@ -168,11 +168,16 @@ export function createDefaultActionRegistry(deps: DefaultActionDeps = {}): Actio
 				const text = await navigator.clipboard.readText()
 				if (!text) return
 				if (!isGenerationCurrent()) return
+				let data = text.replace(/\r?\n/g, '\r')
+				if (context.term.isBracketedPasteActive?.()) {
+					const end = '\x1b[201~'
+					data = `\x1b[200~${data.replaceAll(end, '')}${end}`
+				}
 				if (context.sendRawText) {
-					await context.sendRawText(text)
+					await context.sendRawText(data)
 					return
 				}
-				await context.sendText(text)
+				await context.sendText(data)
 			} catch {
 				// Clipboard access may fail due to permissions or browser constraints.
 				reportPasteFailure('Paste failed — clipboard read was denied.')

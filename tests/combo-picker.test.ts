@@ -152,6 +152,20 @@ describe('parseComboInput', () => {
 		expect(parseComboInput('M-Up')).toEqual({ ok: true, data: '\x1b[1;3A' })
 	})
 
+	test.each([
+		['Del', '\x1b[3~'],
+		['M-Del', '\x1b[3;3~'],
+		['C-S-Delete', '\x1b[3;6~'],
+		['M-S-Tab', '\x1b[9;4u'],
+		['M-Enter', '\x1b\r'],
+	])('encodes %s as %j', (value, data) => {
+		expect(parseComboInput(value)).toEqual({ ok: true, data })
+	})
+
+	test.each(['M-Esc', 'Alt-Escape'])('rejects %s rather than sending two Escapes', (value) => {
+		expect(parseComboInput(value)).toEqual({ ok: false, error: expect.stringContaining('Escape') })
+	})
+
 	test('encodes C-Home as CSI 1;5H', () => {
 		expect(parseComboInput('C-Home')).toEqual({ ok: true, data: '\x1b[1;5H' })
 	})

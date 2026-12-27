@@ -397,6 +397,8 @@ export interface XTerminal {
 	rows?: number
 	/** Whether xterm currently has an active protocol using SGR mouse encoding. */
 	readonly isMouseReportingActive?: boolean
+	/** Whether xterm currently expects bracketed paste. */
+	isBracketedPasteActive?(): boolean
 	buffer?: {
 		active: {
 			cursorX: number

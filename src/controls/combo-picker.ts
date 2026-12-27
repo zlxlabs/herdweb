@@ -66,13 +66,6 @@ const ARROW_FINAL: Readonly<Record<string, string>> = {
 	end: 'F',
 }
 
-const PAGE_CODE: Readonly<Record<string, number>> = {
-	pageup: 5,
-	pgup: 5,
-	pagedown: 6,
-	pgdn: 6,
-}
-
 const F_KEY_SS3: Readonly<Record<string, string>> = {
 	f1: 'P',
 	f2: 'Q',
@@ -80,7 +73,13 @@ const F_KEY_SS3: Readonly<Record<string, string>> = {
 	f4: 'S',
 }
 
-const F_KEY_TILDE: Readonly<Record<string, number>> = {
+const TILDE_CODE: Readonly<Record<string, number>> = {
+	delete: 3,
+	del: 3,
+	pageup: 5,
+	pgup: 5,
+	pagedown: 6,
+	pgdn: 6,
 	f5: 15,
 	f6: 17,
 	f7: 18,
@@ -113,19 +112,18 @@ function encodeNamedSpecialKey(
 		return { ok: true, data: `\x1b[1;${m}${arrow}` }
 	}
 
-	const page = PAGE_CODE[keyLower]
-	if (page !== undefined) {
-		if (!hasMod) return { ok: true, data: `\x1b[${page}~` }
-		return { ok: true, data: `\x1b[${page};${m}~` }
-	}
-
 	const ss3 = F_KEY_SS3[keyLower]
 	if (ss3) {
 		if (!hasMod) return { ok: true, data: `\x1bO${ss3}` }
 		return { ok: true, data: `\x1b[1;${m}${ss3}` }
 	}
 
-	const tilde = F_KEY_TILDE[keyLower]
+	if (shift && keyLower === 'tab') {
+		if (ctrl) return { ok: false, error: 'Unsupported Shift combo for this key.' }
+		return { ok: true, data: alt ? '\x1b[9;4u' : '\x1b[Z' }
+	}
+
+	const tilde = TILDE_CODE[keyLower]
 	if (tilde !== undefined) {
 		if (!hasMod) return { ok: true, data: `\x1b[${tilde}~` }
 		return { ok: true, data: `\x1b[${tilde};${m}~` }
@@ -179,15 +177,6 @@ function resolveBaseKey(key: string, keyLower: string): ComboParseResult {
 	if (keyLower === 'space') return { ok: true, data: ' ' }
 	if (keyLower === 'esc' || keyLower === 'escape') return { ok: true, data: '\x1b' }
 	if (keyLower === 'backspace' || keyLower === 'bs') return { ok: true, data: '\x7f' }
-	if (keyLower === 'delete' || keyLower === 'del') return { ok: true, data: '\x1b[3~' }
-	if (keyLower === 'up') return { ok: true, data: '\x1b[A' }
-	if (keyLower === 'down') return { ok: true, data: '\x1b[B' }
-	if (keyLower === 'right') return { ok: true, data: '\x1b[C' }
-	if (keyLower === 'left') return { ok: true, data: '\x1b[D' }
-	if (keyLower === 'home') return { ok: true, data: '\x1b[H' }
-	if (keyLower === 'end') return { ok: true, data: '\x1b[F' }
-	if (keyLower === 'pageup' || keyLower === 'pgup') return { ok: true, data: '\x1b[5~' }
-	if (keyLower === 'pagedown' || keyLower === 'pgdn') return { ok: true, data: '\x1b[6~' }
 
 	return {
 		ok: false,
@@ -278,19 +267,10 @@ export function parseComboInput(value: string): ComboParseResult {
 
 	let data = base.data
 	if (shift) {
-		if (keyLower === 'tab') {
-			if (ctrl) {
-				return { ok: false, error: 'Unsupported Shift combo for this key.' }
-			}
-			data = '\x1b[Z'
-		} else if (
-			keyToken.length === 1 &&
-			((keyToken >= 'A' && keyToken <= 'Z') || (keyToken >= 'a' && keyToken <= 'z'))
-		) {
-			data = keyToken.toUpperCase()
-		} else {
+		if (!/^[a-z]$/i.test(keyToken)) {
 			return { ok: false, error: 'Unsupported Shift combo for this key.' }
 		}
+		data = keyToken.toUpperCase()
 	}
 	if (ctrl) {
 		const next = applyCtrl(data, keyToken, keyLower)
@@ -298,11 +278,10 @@ export function parseComboInput(value: string): ComboParseResult {
 		data = next.data
 	}
 
-	if (alt) {
-		data = `\x1b${data}`
+	if (alt && (data.length !== 1 || data === '\x1b')) {
+		return { ok: false, error: 'Alt cannot prefix an Escape key or escape sequence.' }
 	}
-
-	return { ok: true, data }
+	return { ok: true, data: alt ? `\x1b${data}` : data }
 }
 
 interface ComboPickerResult {
