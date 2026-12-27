@@ -15,13 +15,25 @@ const TERMINAL_ERROR = 'Terminal failed; restart herdweb.'
 const MIRROR_HIGH_WATERMARK_BYTES = 1 * 1024 * 1024
 const MIRROR_LOW_WATERMARK_BYTES = 512 * 1024
 const SNAPSHOT_BUDGET_BYTES = 512 * 1024
-// A sequence this long without a terminator is not awaited forever: the snapshot
-// degrades to the pre-sequence screen until the mirror returns to the ground state.
+// A sequence this long cannot be replayed in full; keep only its introducer so the
+// client parser still absorbs the remaining payload until the string terminates.
 const MAX_UNSETTLED_OUTPUT_BYTES = 4096
 // 7-bit and 8-bit forms: ESC, CSI, OSC, DCS, SOS, PM and APC start a sequence.
 const SEQUENCE_INTRODUCERS = ['\x1b', '\x9b', '\x9d', '\x90', '\x98', '\x9e', '\x9f']
-// BEL, ST (ESC \\ or 0x9C), CAN and SUB end a string sequence; ESC leaves it for the next byte.
-const SEQUENCE_TERMINATORS = [...SEQUENCE_INTRODUCERS.slice(0, 1), '\x07', '\x9c', '\x18', '\x1a']
+const STRING_INTRODUCERS = [
+	'\x1b]',
+	'\x1bP',
+	'\x1bX',
+	'\x1b^',
+	'\x1b_',
+	'\x9d',
+	'\x90',
+	'\x98',
+	'\x9e',
+	'\x9f',
+]
+// BEL, ST (ESC \\ or 0x9C), CAN and SUB end a string sequence (unlike a lone ESC).
+const STRING_TERMINATORS = ['\x07', '\x1b\\', '\x9c', '\x18', '\x1a']
 
 function lastIndexOfAny(data: string, chars: readonly string[]): number {
 	let last = -1
@@ -31,13 +43,13 @@ function lastIndexOfAny(data: string, chars: readonly string[]): number {
 	return last
 }
 
-function indexOfAny(data: string, chars: readonly string[]): number {
-	let first = -1
-	for (const char of chars) {
-		const at = data.indexOf(char)
-		if (at >= 0 && (first < 0 || at < first)) first = at
+function lastStringTerminatorEnd(data: string): number {
+	let end = -1
+	for (const terminator of STRING_TERMINATORS) {
+		const at = data.lastIndexOf(terminator)
+		if (at >= 0) end = Math.max(end, at + terminator.length)
 	}
-	return first
+	return end
 }
 
 const HeadlessTerminal = XtermHeadless.Terminal
@@ -393,26 +405,35 @@ export class SharedTerminalSession {
 			return
 		}
 		let consumed: string
+		const terminatorEnd = lastStringTerminatorEnd(data)
 		if (this.unsettledOverflowed) {
-			// The pending sequence is already lost; only a terminator can resynchronise.
-			const terminator = lastIndexOfAny(data, SEQUENCE_TERMINATORS)
-			if (terminator < 0) return
+			// Only a string terminator can resynchronise an overflowed sequence.
+			if (terminatorEnd < 0) return
 			this.unsettledOverflowed = false
-			consumed = data.slice(terminator)
-		} else if (this.unsettledOutput === '') {
-			consumed = data
+			consumed = data.slice(terminatorEnd)
+		} else if (terminatorEnd >= 0) {
+			// A terminator ends the pending sequence, so anything before it is settled.
+			consumed = data.slice(terminatorEnd)
 		} else {
-			// A terminator ends the pending sequence, so anything before it is rendered.
-			const terminator = lastIndexOfAny(data, SEQUENCE_TERMINATORS)
-			consumed = terminator < 0 ? this.unsettledOutput + data : data.slice(terminator)
+			consumed = this.unsettledOutput + data
 		}
-		// Only a sequence in progress can follow the last introducer. A trailing ESC
-		// is itself the introducer of an ST or escape waiting for its next byte.
-		const start = indexOfAny(consumed, SEQUENCE_INTRODUCERS)
+		// Only the sequence after the last introducer can still be unfinished.
+		let start = lastIndexOfAny(consumed, SEQUENCE_INTRODUCERS)
+		if (consumed[start] === '\x1b' && start === consumed.length - 1) {
+			// A trailing ESC may be the first half of an ST closing an open string.
+			const prefix = consumed.slice(0, start)
+			const stringStart = lastIndexOfAny(prefix, STRING_INTRODUCERS)
+			if (stringStart >= 0 && lastStringTerminatorEnd(prefix.slice(stringStart)) < 0) {
+				start = stringStart
+			}
+		}
 		this.unsettledOutput = start < 0 ? '' : consumed.slice(start)
 		if (Buffer.byteLength(this.unsettledOutput, 'utf8') > MAX_UNSETTLED_OUTPUT_BYTES) {
+			// ESC + type byte, or a single-byte C1 introducer.
+			this.unsettledOutput = this.unsettledOutput.startsWith('\x1b')
+				? this.unsettledOutput.slice(0, 2)
+				: this.unsettledOutput.slice(0, 1)
 			this.unsettledOverflowed = true
-			this.unsettledOutput = ''
 		}
 	}
 

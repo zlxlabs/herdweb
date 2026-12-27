@@ -69,23 +69,23 @@ async function snapshotAcrossSplit(...steps: string[]) {
 	const prints = steps.map((_, index) => `printf %s "$${index + 1}"`).join('; read -r; ')
 	const session = new SharedTerminalSession(['bash', '-c', `stty -echo; ${prints}`, '_', ...steps])
 	const watcher = createClientRecorder()
-	const lates = steps.map(() => createClientRecorder())
+	const lateClients = steps.map(() => createClientRecorder())
 	try {
 		await session.addClient(watcher.client)
-		for (const [index, late] of lates.entries()) {
+		for (const [index, late] of lateClients.entries()) {
 			// The tty turns each newline of a step into CRLF.
 			await vi.waitFor(() => {
 				const printed = receivedText(watcher).replaceAll('\r\n', '\n')
 				expect(printed.endsWith(steps.slice(0, index + 1).join(''))).toBe(true)
 			})
 			await session.addClient(late.client)
-			if (index < lates.length - 1) {
+			if (index < lateClients.length - 1) {
 				session.handleClientMessage(watcher.client, { type: 'input', data: '\n' })
 			}
 		}
 		await session.onExit
 		const rebuilt: string[] = []
-		for (const late of lates) {
+		for (const late of lateClients) {
 			const snapshot = late.getMessages()[0]
 			if (snapshot?.type !== 'snapshot') throw new Error('snapshot missing')
 			const terminal = new XtermHeadless.Terminal({
@@ -111,7 +111,7 @@ async function snapshotAcrossSplit(...steps: string[]) {
 		const { serializeAddon } = session as unknown as { serializeAddon: { serialize(): string } }
 		return {
 			session,
-			data: lates.map((late) => {
+			data: lateClients.map((late) => {
 				const snapshot = late.getMessages()[0]
 				return snapshot?.type === 'snapshot' ? snapshot.data : ''
 			}),
@@ -665,7 +665,7 @@ describe('SharedTerminalSession', () => {
 				'\x1b',
 				'\\after\x1b[0m\n',
 			)
-			expect(data[1]?.endsWith('\x1b'), pending).toBe(true)
+			expect(data[1]?.endsWith(`${pending}\x1b`), pending).toBe(true)
 			expect(mirror, pending).toContain('after')
 			expect(rebuilt[1], pending).toBe(mirror)
 		}
@@ -684,20 +684,37 @@ describe('SharedTerminalSession', () => {
 		expect(rebuilt[2]).toBe(mirror)
 	})
 
+	test('snapshot replays only the unfinished sequence after completed output', async () => {
+		const { data, rebuilt, mirror } = await snapshotAcrossSplit(
+			'\x1b[32mgreen-\x1b[31',
+			'mred\x1b[0m\n',
+		)
+		expect(data[0]).toContain('green-')
+		expect(data[0]?.indexOf('green-')).toBe(data[0]?.lastIndexOf('green-'))
+		expect(data[0]?.endsWith('\x1b[31')).toBe(true)
+		expect(mirror).toContain('green-')
+		expect(rebuilt[0]).toBe(mirror)
+		expect(rebuilt[1]).toBe(mirror)
+	})
+
 	test('snapshot bounds an unterminated string sequence and recovers on its terminator', async () => {
-		const { data, rebuilt, mirror, session } = await snapshotAcrossSplit(
-			`\x1b]52;c;${'x'.repeat(5000)}`,
-			'y'.repeat(20_000),
-			'\x07after-title',
+		const { data, rebuilt, mirror } = await snapshotAcrossSplit(
+			`\x1b]0;${'x'.repeat(5000)}`,
+			`${'y'.repeat(20_000)}tail-payload`,
+			'\x07after-osc',
 			'\x1b[31',
 			'mred\x1b[0m\n',
 		)
-		const tracked = session as unknown as { unsettledOutput: string }
 		expect(data[0]?.length).toBeLessThan(4096)
 		expect(data[0]).not.toContain('xxxx')
-		// Degraded, not divergent: nothing pending is replayed while it is untracked.
-		expect(tracked.unsettledOutput).toBe('')
-		expect(data[3]?.endsWith('after-title\x1b[31')).toBe(true)
+		// The opener keeps the client parser inside the OSC so later payload is swallowed.
+		expect(data[0]?.endsWith('\x1b]')).toBe(true)
+		expect(rebuilt[0]).toContain('after-osc')
+		expect(rebuilt[0]).not.toContain('tail-payload')
+		expect(rebuilt[1]).not.toContain('tail-payload')
+		expect(rebuilt[0]).toBe(mirror)
+		expect(rebuilt[1]).toBe(mirror)
+		expect(data[3]?.endsWith('after-osc\x1b[31')).toBe(true)
 		expect(rebuilt[3]).toBe(mirror)
 		expect(rebuilt[4]).toBe(mirror)
 		expect(mirror).toContain('mred')
