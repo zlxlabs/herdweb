@@ -6,7 +6,6 @@
  */
 import { spawnSync } from 'node:child_process'
 
-const MIN_NODE_MAJOR = 22
 const INSTALL_HINTS = [
 	'Debian/Ubuntu:  sudo apt install python3 make g++',
 	'Fedora:         sudo dnf install python3 make gcc-c++',
@@ -36,11 +35,6 @@ function canFlockHelper() {
 	return pl.status === 0
 }
 
-function nodeMajor() {
-	const major = Number.parseInt(process.versions.node.split('.')[0] ?? '', 10)
-	return Number.isInteger(major) ? major : 0
-}
-
 function missingToolchain() {
 	const missing = []
 	if (!canRun('python3')) missing.push('python3')
@@ -55,41 +49,33 @@ function printAndFail(lines) {
 	process.exit(1)
 }
 
-const major = nodeMajor()
-const nodeTooOld = major < MIN_NODE_MAJOR
+const [major, minor] = process.versions.node.split('.').map(Number)
+if (major < 22 || (major === 22 && minor < 18) || (major === 23 && minor < 6)) {
+	printAndFail([
+		`原生加载 herdweb.config.ts 需要 Node.js >= 22.18.0（23.x 需 >= 23.6.0；当前: v${process.versions.node}）。`,
+		'例如用 fnm 升级：fnm install 24 && fnm use 24',
+		'升级后重跑：herdr plugin install zlxlabs/herdweb',
+	])
+}
+
 const checkToolchain = process.platform === 'linux'
 const missing = checkToolchain ? missingToolchain() : []
 const flockMissing = !canFlockHelper()
 
-if (!nodeTooOld && missing.length === 0 && !flockMissing) {
+if (missing.length === 0 && !flockMissing) {
 	const extra = checkToolchain ? ', linux toolchain present' : ', flock helper present'
 	console.log(`herdweb plugin prerequisites ok (node v${process.versions.node}${extra})`)
 	process.exit(0)
 }
 
 const lines = []
-if (flockMissing && !nodeTooOld && missing.length === 0) {
+if (missing.length === 0) {
 	lines.push('herdweb plugin 需要 python3 或 perl 才能持 flock 锁。')
 	lines.push('macOS 通常自带 /usr/bin/perl。Linux 装 python3 即可（编译 node-pty 也需要）。')
 	lines.push('装好后重跑：herdr plugin install zlxlabs/herdweb')
-} else if (nodeTooOld && missing.length === 0) {
-	lines.push(
-		`herdweb plugin 需要 Node.js >= ${MIN_NODE_MAJOR}（当前: v${process.versions.node}）。`,
-	)
-	lines.push('请升级 Node 后重跑：herdr plugin install zlxlabs/herdweb')
 } else {
-	if (nodeTooOld) {
-		lines.push(
-			`herdweb 需要 Node.js >= ${MIN_NODE_MAJOR}（当前: v${process.versions.node}）以及 Linux 本地编译 node-pty 的工具链。`,
-		)
-	} else {
-		lines.push('herdweb 在 Linux 上需要本地编译 node-pty（npm 包不带 Linux 预编译）。')
-	}
-	const items = [
-		...(nodeTooOld ? [`node>=${MIN_NODE_MAJOR}`] : []),
-		...missing,
-		...(flockMissing ? ['python3|perl'] : []),
-	]
+	lines.push('herdweb 在 Linux 上需要本地编译 node-pty（npm 包不带 Linux 预编译）。')
+	const items = [...missing, ...(flockMissing ? ['python3|perl'] : [])]
 	lines.push(`缺少：${items.join(', ')}`)
 	lines.push('')
 	lines.push(...INSTALL_HINTS)
