@@ -110,10 +110,10 @@ systemctl --user status herdweb.service
 运行 `pnpm install --frozen-lockfile`（将 `%h` 展开为家目录），避免使用当前交互 shell 的 Node。
 生产应使用仓库提供的 unit；若修改了 unit 的 PATH 或重启间隔，须重新安装并重新加载 unit。
 
-`systemctl --user restart herdweb.service` 成功后，脚本记录 `NRestarts`，等待 `RestartSec + 1` 秒
-（标准 unit 为 4 秒），再确认 `ActiveState=active`、`NRestarts` 未变且 `http://127.0.0.1:7681/`
-返回 HTTP 200。失败时打印 `UPDATE-PROD-HEALTH-FAILED` 和具体原因（不打印成功行）。脚本不探测公网，
-运维仍应单独验证外部认证门：
+`systemctl --user restart herdweb.service` 会将 `NRestarts` 清零。重启成功后，脚本固定等待
+`RestartSec + 1` 秒（标准 unit 为 4 秒），不接受环境变量缩短窗口。随后确认 `ActiveState=active`、
+`NRestarts=0` 且 `http://127.0.0.1:7681/` 返回 HTTP 200。失败时打印 `UPDATE-PROD-HEALTH-FAILED`
+和具体原因（不打印成功行）。脚本不探测公网，运维仍应单独验证外部认证门：
 
 ```bash
 systemctl --user is-active herdweb.service
@@ -124,6 +124,8 @@ ss -ltn | grep -E '127\.0\.0\.1:7681'
 `check-exposure.sh` 的判据是：首页未认证应为认证门状态（`401`/`403`/`302`，或 `200` 但明确
 显示身份门）；`/ws` 带同源 `Origin`，分别用强制 HTTP/1.1 和 curl 默认协议发起未认证升级。
 任一返回 `101` 即为暴露；两次均返回认证门状态（`401`/`403`/`302`）才算 `/ws` 受保护。
+如果 `/ws` 返回 `403` 且响应体恰为 `Forbidden`，该响应与 herdweb 自身的 Origin 拒绝无法区分，
+可能是反代重写了 Host/Origin，不能算前置身份门生效的证据。
 脚本退出码 `0` 表示两处均受保护，`1` 表示直接暴露，`2` 表示无法判定。本节不提供兼容或回滚矩阵。
 
 只安装而不启用：

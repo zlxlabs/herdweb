@@ -71,13 +71,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         # Model the upstream Origin gate in serve.ts, separately from the proxy.
         host = self.headers.get("Host", "")
+        if mode == "origin-rewrite":
+            host = "herdweb-upstream:7681"  # The reverse proxy rewrites Host but preserves Origin.
         origin = self.headers.get("Origin")
         origin_allowed = (
             urlsplit(origin).netloc == host if origin is not None
             else urlsplit("//" + host).hostname in {"127.0.0.1", "::1", "localhost"}
         )
-        if not origin_allowed or mode == "protected" or (mode == "default-only" and force_http11):
-            self.respond(403)
+        if not origin_allowed:
+            self.respond(403, b"Forbidden", **{"Content-Type": "text/plain; charset=UTF-8"})
+            return
+        if mode == "protected" or (mode == "default-only" and force_http11):
+            self.respond(403, b"FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK")
             return
         if self.headers.get("Upgrade") != "websocket" or self.headers.get("Sec-WebSocket-Version") != "13":
             self.respond(400)
@@ -106,11 +111,11 @@ set_server_url() {
 }
 stop_server() { set +e; kill "$SERVER_PID"; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=''; set -e; }
 run_check() {
-  local label="$1" expected_rc="$2" output rc=0
+  local label="$1" expected_rc="$2" url="${3:-$SERVER_URL}" output rc=0
   output="$(PATH="$TEST_ROOT/bin:$PATH" REAL_CURL="$REAL_CURL" SERVER_PORT="$SERVER_PORT" \
-    bash "$SCRIPT" "$SERVER_URL" 2>&1)" || rc=$?
-  printf '%s rc=%s\n%s\n' "$label" "$rc" "$output"
-  [[ "$rc" -eq "$expected_rc" ]] || fail "$label expected rc=$expected_rc, got rc=$rc"
+    bash "$SCRIPT" "$url" 2>&1)" || rc=$?
+  printf '%s %s rc=%s\n%s\n' "$label" "$url" "$rc" "$output"
+  [[ "$rc" -eq "$expected_rc" ]] || fail "$label $url expected rc=$expected_rc, got rc=$rc"
   [[ "$output" != *FAKE_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked homepage body"
   [[ "$output" != *FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK* ]] || fail "$label leaked protected body"
   if [[ "$output" == *'FAIL: WebSocket 未受保护'* ]]; then
@@ -127,22 +132,38 @@ run_check() {
   if [[ "$label" == protected ]]; then
     [[ "$output" == *'PASS: 协议假阴性护栏 http1.1=403 default=403'* ]] || fail 'protected did not report the protocol guard PASS'
   fi
+  if [[ "$label" == origin-rewrite ]]; then
+    [[ "$output" == *'可能是反代重写了 Host/Origin'* ]] || fail 'origin-rewrite did not explain the suspicious 403'
+    [[ "$output" != *'PASS: 协议假阴性护栏'* ]] || fail 'origin-rewrite treated an upstream 403 as an access gate'
+    [[ "$output" != *Forbidden* ]] || fail 'origin-rewrite leaked the WebSocket response body'
+  fi
 }
 
-start_server exposed; run_check exposed 1; stop_server
+start_server exposed
+run_check exposed 1
+run_check exposed 1 "http://127.0.0.1:$SERVER_PORT"
+stop_server
 start_server ws-only
 no_origin_status="$("$REAL_CURL" --disable --silent --output /dev/null --write-out '%{http_code}' \
   --noproxy '*' --resolve "herdweb.test:$SERVER_PORT:127.0.0.1" "$SERVER_URL/ws")"
 [[ "$no_origin_status" == 403 ]] || fail 'fake upstream did not reject a non-loopback Host without Origin'
-run_check ws-only 1; stop_server
+run_check ws-only 1
+run_check ws-only 1 "http://127.0.0.1:$SERVER_PORT/herdweb"
+stop_server
 start_server default-only; run_check default-only 1; stop_server
 start_server http11-disconnected; run_check http11-disconnected 1; stop_server
 start_server ws-not-found; run_check ws-not-found 2; stop_server
-start_server protected; run_check protected 0; stop_server
+start_server origin-rewrite; run_check origin-rewrite 2; stop_server
+start_server protected
+run_check protected 0
+run_check protected 0 "http://127.0.0.1:$SERVER_PORT"
+stop_server
 python3 - "$SERVER_INFO" <<'PY_PORT'
 import pathlib, socket, sys
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); pathlib.Path(sys.argv[1]).write_text(str(sock.getsockname()[1]), encoding="ascii")
 PY_PORT
-set_server_url unreachable; run_check unreachable 2
-printf 'PASS: exposure check covers exposed, ws-only, protocol disagreement, unknown, protected, and unreachable local endpoints\n'
+set_server_url unreachable
+run_check unreachable 2
+run_check unreachable 2 "http://127.0.0.1:$SERVER_PORT"
+printf 'PASS: exposure check covers hostname and IPv4 endpoints, protocol disagreement, and upstream Origin rejection\n'

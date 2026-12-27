@@ -51,8 +51,8 @@ check_homepage() {
 }
 
 ws_curl() {
-  local force_http11="$1"
-  local -a args=(--disable --silent --output /dev/null --write-out '%{http_code}'
+  local force_http11="$1" body="$2"
+  local -a args=(--disable --silent --output "$body" --write-out '%{http_code}'
     --connect-timeout 5 --max-time 15 -H 'Connection: Upgrade' -H 'Upgrade: websocket'
     -H 'Sec-WebSocket-Version: 13' -H "Sec-WebSocket-Key: ${WS_KEY}" -H "Origin: ${ORIGIN}")
   [[ "$force_http11" == true ]] && args+=(--http1.1)
@@ -60,11 +60,12 @@ ws_curl() {
 }
 
 check_websocket() {
-  local force_http11 status rc blocked=0
+  local force_http11 body status rc blocked=0
   local -a statuses=()
   for force_http11 in true false; do
+    body="$TMP_DIR/ws-$force_http11.body"
     rc=0
-    status="$(ws_curl "$force_http11")" || rc=$?
+    status="$(ws_curl "$force_http11" "$body")" || rc=$?
     statuses+=("$status")
     # curl may time out after an upgrade, but the observed 101 proves exposure.
     if [[ "$status" == 101 ]]; then
@@ -72,6 +73,10 @@ check_websocket() {
       EXPOSED=1
     elif (( rc != 0 )); then
       printf 'FAIL: WebSocket 无法判定（网络错误；http1.1=%s）\n' "$force_http11"
+      UNKNOWN=1
+    # serve.ts returns exactly 403 + "Forbidden" for an Origin rejection.
+    elif [[ "$status" == 403 ]] && cmp -s "$body" <(printf '%s' Forbidden); then
+      printf 'FAIL: WebSocket 无法判定（status=403；http1.1=%s）：响应符合 herdweb 的 Origin 拒绝，可能是反代重写了 Host/Origin；无法证明前置身份门生效\n' "$force_http11"
       UNKNOWN=1
     else
       case "$status" in

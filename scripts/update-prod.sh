@@ -20,9 +20,7 @@ restart_sec="${restart_sec#RestartSec=}"
 
 PATH="${unit_path//%h/"$HOME"}" pnpm --dir "$PROD_DIR" install --frozen-lockfile
 systemctl --user restart herdweb.service || health_fail 'systemctl restart failed'
-before="$(systemctl --user show --property=NRestarts --value herdweb.service)" || health_fail 'cannot read initial NRestarts'
-[[ "$before" =~ ^[0-9]+$ ]] || health_fail 'missing or invalid initial NRestarts'
-sleep "${HERDWEB_UPDATE_CHECK_WAIT_SECONDS:-$((restart_sec + 1))}" || health_fail 'observation wait failed'
+sleep "$((restart_sec + 1))" || health_fail 'observation wait failed'
 
 state="$(systemctl --user show --property=ActiveState,NRestarts herdweb.service)" || health_fail 'cannot read service state'
 active='' restarts=''
@@ -34,7 +32,8 @@ while IFS='=' read -r property value; do
 done <<< "$state"
 [[ "$active" == active ]] || health_fail "ActiveState=${active:-missing} (expected active)"
 [[ "$restarts" =~ ^[0-9]+$ ]] || health_fail 'missing or invalid final NRestarts'
-[[ "$restarts" == "$before" ]] || health_fail "NRestarts changed ($before -> $restarts)"
+# A manual restart resets NRestarts. Even the earliest automatic restart must fail.
+[[ "$restarts" == 0 ]] || health_fail "NRestarts=$restarts (expected 0)"
 
 status="$(curl --disable --noproxy '*' -fsS --max-time 5 --output /dev/null \
   --write-out '%{http_code}' http://127.0.0.1:7681/)" || health_fail "local HTTP probe failed (status=${status:-unavailable})"
