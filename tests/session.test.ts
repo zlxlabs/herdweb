@@ -1,5 +1,6 @@
+import { ReadStream } from 'node:tty'
 import { describe, expect, test, vi } from 'vitest'
-import type { IPty } from '../src/pty'
+import { type IPty, spawnPty } from '../src/pty'
 import { type SessionServerMessage, SharedTerminalSession, buildSessionEnv } from '../src/session'
 
 function createClientRecorder() {
@@ -105,6 +106,45 @@ const herdrUserEnv = {
 }
 
 describe('SharedTerminalSession', () => {
+	test('PTY input uses the owning TTY stream and survives write backpressure', async () => {
+		const chunks = ['a'.repeat(128 * 1024), '终'.repeat(64 * 1024)]
+		const fixture = `
+			process.stdin.setRawMode(true);
+			process.stdin.setEncoding('utf8');
+			const guard = setTimeout(() => process.exit(1), 5000);
+			const expected = 'a'.repeat(128 * 1024) + '终'.repeat(64 * 1024);
+			let received = '';
+			process.once('SIGUSR2', () => process.stdin.on('data', chunk => {
+				received += chunk;
+				if (received.length < expected.length) return;
+				clearTimeout(guard);
+				process.stdin.pause();
+				process.stdout.write(received === expected ? 'input-ok' : 'input-mismatch');
+			}));
+			process.stdout.write('pty-ready');
+		`
+		const pty = spawnPty(process.execPath, ['-e', fixture], { cwd: process.cwd() })
+		const exited = new Promise<number>((resolve) => pty.onExit(({ exitCode }) => resolve(exitCode)))
+		const write = vi.spyOn(ReadStream.prototype, 'write')
+		let output = ''
+		pty.onData((data) => {
+			output += data
+		})
+		try {
+			await vi.waitFor(() => expect(output).toContain('pty-ready'))
+			for (const chunk of chunks) pty.write(chunk)
+			process.kill(pty.pid, 'SIGUSR2')
+			expect(await exited).toBe(0)
+			expect(output).toContain('input-ok')
+			expect(write.mock.calls.map(([data]) => data)).toEqual(chunks)
+			expect(() => pty.write('closed')).toThrow(expect.objectContaining({ code: 'EBADF' }))
+		} finally {
+			write.mockRestore()
+			pty.kill()
+			await exited
+		}
+	}, 8_000)
+
 	test('mirror backlog pauses at high watermark and resumes below low watermark', async () => {
 		const { session, pause, resume, callbacks, enqueue, chunk } = createMirrorBacklogProbe()
 
