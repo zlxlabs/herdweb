@@ -4,7 +4,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import WebSocket from 'ws'
 import { handleImageDropRequest, writeImageDrop } from '../src/serve'
 import {
@@ -312,6 +312,162 @@ function waitForClose(ws: WebSocket, timeoutMs = 10_000): Promise<number> {
 }
 
 describe('serve websocket hardening', () => {
+	test('unexpected open and async message failures close only their own sockets', async () => {
+		const port = await reservePort()
+		const home = mkdtempSync(join(tmpdir(), 'herdweb-ws-boundary-'))
+		const sockets: WebSocket[] = []
+		const proc = spawnProcess(
+			[
+				process.execPath,
+				'--import',
+				'tsx',
+				'--unhandled-rejections=strict',
+				'--input-type=module',
+				'-e',
+				`
+				import { defaultConfig } from './src/config.ts';
+				import { serve } from './src/serve.ts';
+				import { SharedTerminalSession } from './src/session.ts';
+				import { TargetRegistry } from './src/target-registry.ts';
+				const getSummaries = TargetRegistry.prototype.getSummaries;
+				TargetRegistry.prototype.getSummaries = function () {
+					TargetRegistry.prototype.getSummaries = getSummaries;
+					throw new Error('fixture open failure');
+				};
+				const addClient = SharedTerminalSession.prototype.addClient;
+				SharedTerminalSession.prototype.addClient = async function () {
+					SharedTerminalSession.prototype.addClient = addClient;
+					await Promise.resolve();
+					throw new Error('fixture attach failure');
+				};
+				await serve(defaultConfig, ${port}, ['cat']);
+			`,
+			],
+			{ cwd: repoRoot, env: { ...process.env, HOME: home, XDG_STATE_HOME: home }, stderr: 'pipe' },
+		)
+		let stderr = ''
+		proc.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+			stderr += chunk
+		})
+		try {
+			await waitForHttp(`http://127.0.0.1:${port}`)
+			const openFailure = await openSocket(port)
+			sockets.push(openFailure)
+			expect(await waitForClose(openFailure, 1_000)).toBe(1011)
+
+			const messageFailure = await openSocket(port)
+			sockets.push(messageFailure)
+			await waitForJsonMessage(messageFailure, 1_000, isType('targets'))
+			const closed = waitForClose(messageFailure, 1_000)
+			sendJson(messageFailure, {
+				type: 'attach-target',
+				requestId: 'fault',
+				targetId: 'default',
+				cols: 80,
+				rows: 24,
+			})
+			expect(await closed).toBe(1011)
+			await vi.waitFor(() => {
+				expect(stderr).toMatch(/WS-OPEN-HANDLER-ERROR.*fixture open failure/)
+				expect(stderr).toMatch(/WS-MESSAGE-HANDLER-ERROR.*fixture attach failure/)
+			})
+
+			const healthy = await openSocket(port)
+			sockets.push(healthy)
+			sendJson(healthy, { type: 'ping', nonce: 'after-errors' })
+			expect(await waitForJsonMessage(healthy, 1_000, isType('pong'))).toMatchObject({
+				nonce: 'after-errors',
+			})
+			sendJson(healthy, {
+				type: 'attach-target',
+				requestId: 'natural-exit',
+				targetId: 'default',
+				cols: 80,
+				rows: 24,
+			})
+			const snapshot = await waitForJsonMessage(healthy, 1_000, isType('snapshot'))
+			if (snapshot?.type !== 'snapshot') throw new Error('snapshot missing')
+			const { attachmentId } = snapshot
+			sendJson(healthy, { type: 'snapshot-applied', requestId: 'natural-exit', attachmentId })
+			await waitForJsonMessage(healthy, 1_000, isType('attach-committed'))
+			sendJson(healthy, { type: 'input', attachmentId, data: '\x04' }) // EOF for cat
+			for (let cols = 81; cols <= 120; cols += 1) {
+				sendJson(healthy, { type: 'resize', attachmentId, cols, rows: 24 })
+				sendJson(healthy, { type: 'input', attachmentId, data: '\x04' })
+			}
+			expect(await waitForJsonMessage(healthy, 1_000, isType('exit'))).toMatchObject({
+				exitCode: 0,
+			})
+			expect((await fetch(`http://127.0.0.1:${port}`)).ok).toBe(true)
+		} finally {
+			for (const ws of sockets) ws.terminate()
+			proc.kill('SIGTERM')
+			await proc.exited
+			rmSync(home, { recursive: true, force: true })
+		}
+	}, 15_000)
+
+	test('continuous PTY output does not starve attaches or SIGTERM', async () => {
+		const port = await reservePort()
+		const home = mkdtempSync(join(tmpdir(), 'herdweb-ws-flood-'))
+		const sockets: WebSocket[] = []
+		const proc = spawnProcess(
+			[
+				process.execPath,
+				'--import',
+				'tsx',
+				'cli.ts',
+				'serve',
+				'--port',
+				String(port),
+				'--',
+				'yes',
+				'pty-flood',
+			],
+			{ cwd: repoRoot, env: { ...process.env, XDG_CONFIG_HOME: home, XDG_STATE_HOME: home } },
+		)
+		let exitCode: number | undefined
+		void proc.exited.then((code) => {
+			exitCode = code
+		})
+
+		async function beginAttach(requestId: string) {
+			const ws = await openSocket(port)
+			sockets.push(ws)
+			await waitForJsonMessage(ws, 1_000, isType('targets'))
+			sendJson(ws, { type: 'attach-target', requestId, targetId: 'default', cols: 80, rows: 24 })
+			return ws
+		}
+
+		try {
+			await waitForHttp(`http://127.0.0.1:${port}`)
+			const watching = await beginAttach('start-flood')
+			await waitForOutputAccumulating(watching, 'pty-flood', 1_000)
+			watching.terminate()
+
+			let watermark = 0
+			for (const requestId of ['hot-first', 'hot-second']) {
+				const joining = await beginAttach(requestId)
+				const snapshot = await waitForJsonMessage(joining, 1_000, isType('snapshot'))
+				if (snapshot?.type !== 'snapshot') throw new Error('snapshot missing')
+				expect(snapshot.data).toContain('pty-flood')
+				expect(snapshot.outputWatermark).toBeGreaterThanOrEqual(watermark)
+				watermark = snapshot.outputWatermark
+				joining.terminate()
+			}
+
+			const pending = await beginAttach('shutdown-during-attach')
+			await waitForJsonMessage(pending, 1_000, isType('attach-started'))
+			proc.kill('SIGTERM')
+			await vi.waitFor(() => expect(exitCode).toBe(0), { timeout: 2_000 })
+		} finally {
+			for (const ws of sockets) ws.terminate()
+			if (exitCode === undefined) proc.kill('SIGKILL')
+			await proc.exited
+			rmSync(home, { recursive: true, force: true })
+		}
+	}, 15_000)
+
 	test('oversized websocket frames are rejected without killing the terminal session', async () => {
 		const port = await reservePort()
 		const proc = startServe(port)

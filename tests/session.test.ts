@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
+import type { IPty } from '../src/pty'
 import { type SessionServerMessage, SharedTerminalSession, buildSessionEnv } from '../src/session'
 import { sleep } from '../src/util/node-compat'
 
@@ -63,25 +64,45 @@ async function lateJoinSnapshot(sequence: string): Promise<string> {
 
 function createMirrorBacklogProbe() {
 	const session = new SharedTerminalSession(['bash', '--norc', '--noprofile', '-lc', 'sleep 5'])
-	const pty = (session as unknown as { pty: { pause(): void; resume(): void } }).pty
-	const mirror = (
-		session as unknown as {
-			mirror: { write(data: string, callback: () => void): void }
-		}
-	).mirror
+	const pty = (session as unknown as { pty: IPty }).pty
+	const mirror = (session as unknown as { mirror: { write: MirrorWrite } }).mirror
 	const callbacks: Array<() => void> = []
 	mirror.write = (_data, callback) => callbacks.push(callback)
+	const enqueue = (
+		session as unknown as { enqueueMirrorWrite(data: string, seq: number): void }
+	).enqueueMirrorWrite.bind(session)
+	let seq = 0
 	return {
 		session,
 		mirror,
 		pause: vi.spyOn(pty, 'pause'),
 		resume: vi.spyOn(pty, 'resume'),
 		callbacks,
-		enqueue: (
-			session as unknown as { enqueueMirrorWrite(data: string): void }
-		).enqueueMirrorWrite.bind(session),
+		enqueue(data: string) {
+			enqueue(data, ++seq)
+		},
 		chunk: 'a'.repeat(512 * 1024),
 	}
+}
+
+type MirrorWrite = (data: string, callback: () => void) => void
+
+const herdrRuntimeEnv = {
+	HERDR_ENV: 'nested',
+	HERDR_SESSION: 'main',
+	HERDR_SOCKET_PATH: '/fixture/herdr.sock',
+	HERDR_CLIENT_SOCKET_PATH: '/fixture/client.sock',
+	HERDR_BIN_PATH: '/fixture/bin/herdr',
+	HERDR_WORKSPACE_ID: 'w1',
+	HERDR_TAB_ID: 'w1:t1',
+	HERDR_PANE_ID: 'w1:p1',
+	HERDR_PANE_RUNTIME_ID: 'runtime',
+	HERDR_PLUGIN_FIXTURE: 'plugin-runtime',
+}
+const herdrUserEnv = {
+	HERDR_CONFIG_PATH: '/fixture/herdr.toml',
+	HERDR_PROCESS_DETECTION: '1',
+	HERDR_DISABLE_SOUND: '1',
 }
 
 describe('SharedTerminalSession', () => {
@@ -92,10 +113,9 @@ describe('SharedTerminalSession', () => {
 			enqueue(chunk)
 			enqueue(chunk)
 			expect(pause).toHaveBeenCalledTimes(1)
-			await vi.waitFor(() => expect(callbacks).toHaveLength(1))
+			await vi.waitFor(() => expect(callbacks).toHaveLength(2))
 			callbacks[0]?.()
 			expect(resume).not.toHaveBeenCalled()
-			await vi.waitFor(() => expect(callbacks).toHaveLength(2))
 			callbacks[1]?.()
 			expect(resume).toHaveBeenCalledTimes(1)
 		} finally {
@@ -107,13 +127,13 @@ describe('SharedTerminalSession', () => {
 		const { session, mirror, pause, resume, enqueue, chunk } = createMirrorBacklogProbe()
 		const recorder = createClientRecorder()
 		let writes = 0
-		mirror.write = (_data, callback) => {
-			writes += 1
-			if (writes === 1) {
+		mirror.write = (data, callback) => {
+			if (data === '') {
 				callback()
 				return
 			}
-			throw new Error('mirror contains terminal data')
+			writes += 1
+			if (writes === 2) throw new Error('mirror contains terminal data')
 		}
 		try {
 			await session.addClient(recorder.client)
@@ -143,29 +163,24 @@ describe('SharedTerminalSession', () => {
 		expect(resume).toHaveBeenCalledTimes(1)
 	})
 
-	test('buildSessionEnv strips HERDR-prefixed variables before launching the command', () => {
+	test('buildSessionEnv strips only Herdr runtime variables before launching the command', () => {
 		const env = buildSessionEnv({
 			SHELL: '/bin/zsh',
 			HOME: '/tmp/herdweb-fixture',
 			PATH: '/usr/bin',
-			HERDR_SESSION: 'main',
-			HERDR_SOCKET_PATH: '/tmp/herdweb-fixture/.config/herdr/sessions/main/herdr.sock',
-			HERDR_PANE_ID: 'w1:p1',
-			HERDR_TAB_ID: 'w1:t1',
-			HERDR_WORKSPACE_ID: 'w1',
-			HERDR_FUTURE_VAR: 'future-proof',
+			...herdrRuntimeEnv,
+			...herdrUserEnv,
+			HERDR_FUTURE_VAR: 'user-defined',
 		})
 
-		expect(env.SHELL).toBe('/bin/zsh')
-		expect(env.HOME).toBe('/tmp/herdweb-fixture')
-		expect(env.PATH).toBe('/usr/bin')
-		expect(env.TERM).toBe('xterm-256color')
-		expect('HERDR_SESSION' in env).toBe(false)
-		expect('HERDR_SOCKET_PATH' in env).toBe(false)
-		expect('HERDR_PANE_ID' in env).toBe(false)
-		expect('HERDR_TAB_ID' in env).toBe(false)
-		expect('HERDR_WORKSPACE_ID' in env).toBe(false)
-		expect('HERDR_FUTURE_VAR' in env).toBe(false)
+		expect(env).toEqual({
+			SHELL: '/bin/zsh',
+			HOME: '/tmp/herdweb-fixture',
+			PATH: '/usr/bin',
+			TERM: 'xterm-256color',
+			...herdrUserEnv,
+			HERDR_FUTURE_VAR: 'user-defined',
+		})
 	})
 
 	test('buildSessionEnv does not strip non-HERDR multiplexer variables', () => {
@@ -182,18 +197,11 @@ describe('SharedTerminalSession', () => {
 	})
 
 	test('launches a real PTY with the Herdr markers stripped and other fixture variables intact', async () => {
-		// The child reports shapes, never values other than the fixture TERM.
+		// With an isolated parent environment, the child can report exact fixture values.
 		const fixture = `
-			const shape = (key) => ({
-				present: Object.hasOwn(process.env, key),
-				length: process.env[key]?.length ?? 0,
-			});
-			process.stdout.write(JSON.stringify({
-				HERDR_SESSION: shape('HERDR_SESSION'),
-				HERDR_SOCKET_PATH: shape('HERDR_SOCKET_PATH'),
-				TMUX: shape('TMUX'),
-				TERM: process.env.TERM,
-			}));
+			process.stdout.write(JSON.stringify(Object.fromEntries(
+				Object.entries(process.env).filter(([key]) => key.startsWith('HERDR_') || ['TERM', 'TMUX'].includes(key))
+			)));
 		`
 		for (const markers of [true, false]) {
 			const originalEnv = process.env
@@ -203,7 +211,7 @@ describe('SharedTerminalSession', () => {
 				process.env = {
 					TERM: 'dumb',
 					TMUX: 'fake',
-					...(markers ? { HERDR_SESSION: 'nested', HERDR_SOCKET_PATH: '/fixture/herdr.sock' } : {}),
+					...(markers ? { ...herdrRuntimeEnv, ...herdrUserEnv } : {}),
 				}
 				session = new SharedTerminalSession([process.execPath, '-e', fixture])
 			} finally {
@@ -218,9 +226,8 @@ describe('SharedTerminalSession', () => {
 					.map((message) => (message.type === 'output' ? message.data : ''))
 					.join('')
 				expect(JSON.parse(output), `parent Herdr markers present: ${markers}`).toEqual({
-					HERDR_SESSION: { present: false, length: 0 },
-					HERDR_SOCKET_PATH: { present: false, length: 0 },
-					TMUX: { present: true, length: 4 },
+					...(markers ? herdrUserEnv : {}),
+					TMUX: 'fake',
 					TERM: 'xterm-256color',
 				})
 			} finally {
@@ -260,6 +267,36 @@ describe('SharedTerminalSession', () => {
 		session.handleClientMessage(recorder.client, { type: 'resize', cols: 120, rows: 40 })
 
 		expect(recorder.getMessages()).toEqual([])
+	})
+
+	test('handles a closed PTY before onExit, but propagates unrelated PTY errors', async () => {
+		const session = new SharedTerminalSession(['cat'])
+		const { client, getMessages } = createClientRecorder()
+		const { pty } = session as unknown as { pty: IPty }
+		const resize = { type: 'resize', cols: 120, rows: 40 } as const
+		vi.spyOn(pty, 'resize')
+			.mockImplementationOnce(() => {
+				throw new Error('ioctl(2) failed, EBADF')
+			})
+			.mockImplementationOnce(() => {
+				throw new Error('ioctl(2) failed, EINVAL')
+			})
+		vi.spyOn(pty, 'write').mockImplementation(() => {
+			throw Object.assign(new Error('write failed'), { code: 'ESRCH' })
+		})
+		try {
+			expect(() =>
+				session.handleClientMessage(client, { type: 'input', data: 'input' }),
+			).not.toThrow()
+			expect(() => session.handleClientMessage(client, resize)).not.toThrow()
+			session.handleClientMessage(client, { type: 'input-action', id: 'race', data: 'input' })
+			expect(getMessages()).toEqual([
+				{ type: 'input-rejected', id: 'race', reason: 'session-unavailable' },
+			])
+			expect(() => session.handleClientMessage(client, resize)).toThrow('EINVAL')
+		} finally {
+			await session.dispose()
+		}
 	})
 
 	test('attach resize settles PTY and mirror before the snapshot is delivered', async () => {
@@ -323,42 +360,59 @@ describe('SharedTerminalSession', () => {
 		}
 	})
 
-	test('snapshot retries when output arrives during mirror synchronization', async () => {
-		const session = new SharedTerminalSession(['bash', '--norc', '--noprofile', '-lc', 'cat'])
+	test('snapshot plus post-barrier PTY increments includes each output exactly once', async () => {
+		const session = new SharedTerminalSession([
+			'bash',
+			'-c',
+			'stty -echo; printf "before-barrier"; read -r; printf "after-barrier"; sleep 5',
+		])
 		const recorder = createClientRecorder()
-		let releasePending!: () => void
-		const pending = new Promise<void>((resolve) => {
-			releasePending = resolve
-		})
-		;(session as unknown as { pendingMirrorWrite: Promise<void> }).pendingMirrorWrite = pending
+		const watcher = createClientRecorder()
+		const { mirror } = session as unknown as { mirror: { write: MirrorWrite } }
+		let releaseBarrier: (() => void) | undefined
 
 		try {
-			const addPromise = session.addClient(recorder.client)
-			session.handleClientMessage(recorder.client, {
-				type: 'input',
-				data: 'printf "during-snapshot"\n',
+			await session.addClient(watcher.client)
+			await vi.waitFor(() => expect(receivedText(watcher)).toContain('before-barrier'))
+			const before = watcher
+				.getMessages()
+				.filter((message) => message.type === 'output')
+				.at(-1)
+			const write = mirror.write.bind(mirror)
+			vi.spyOn(mirror, 'write').mockImplementation((data, callback) => {
+				if (data === '') {
+					write(data, () => {
+						releaseBarrier = callback
+					})
+				}
+				// Hold subsequent output unparsed even though the PTY has broadcast it.
 			})
-			await vi.waitFor(() => {
-				expect(receivedText(recorder)).toContain('during-snapshot')
-			})
-			releasePending()
-			await addPromise
+
+			const attach = session.addClient(recorder.client)
+			await vi.waitFor(() => expect(releaseBarrier).toBeTypeOf('function'))
+			session.handleClientMessage(recorder.client, { type: 'input', data: '\n' })
+			await vi.waitFor(() => expect(receivedText(recorder)).toContain('after-barrier'))
+			releaseBarrier?.()
+			await attach
 
 			const snapshot = recorder.getMessages().find((message) => message.type === 'snapshot')
-			const outputSeqs = recorder
+			if (before?.type !== 'output' || snapshot?.type !== 'snapshot') {
+				throw new Error('expected PTY output and snapshot')
+			}
+			expect(snapshot.data).toContain('before-barrier')
+			expect(snapshot.outputWatermark).toBe(before.seq)
+			const increments = recorder
 				.getMessages()
-				.filter(
-					(message): message is Extract<SessionServerMessage, { type: 'output' }> =>
-						message.type === 'output',
-				)
-				.map((message) => message.seq)
-			expect(snapshot).toMatchObject({
-				type: 'snapshot',
-				data: expect.stringContaining('during-snapshot'),
-				outputWatermark: Math.max(...outputSeqs),
-			})
+				.filter((message) => message.type === 'output')
+				.filter((message) => message.seq > snapshot.outputWatermark)
+			expect(increments.map((message) => message.seq)).toEqual(
+				increments.map((_, index) => snapshot.outputWatermark + index + 1),
+			)
+			const reconstructed = snapshot.data + increments.map((message) => message.data).join('')
+			expect(reconstructed.match(/before-barrier/g)).toHaveLength(1)
+			expect(reconstructed.match(/after-barrier/g)).toHaveLength(1)
 		} finally {
-			releasePending()
+			releaseBarrier?.()
 			await session.dispose()
 		}
 	})

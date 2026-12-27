@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from './fixtures'
+import { startIsolatedServe } from './isolated-serve'
 import noReconnectConfig from './session-exit.config'
 
 const noReconnectConfigPath = join(import.meta.dirname, 'session-exit.config.ts')
@@ -11,6 +12,46 @@ const reconnectConfigPath = join(reconnectConfigDir, 'herdweb.config.ts')
 writeFileSync(reconnectConfigPath, 'export default { reconnect: { enabled: true } }\n')
 test.afterAll(() => rmSync(reconnectConfigDir, { recursive: true, force: true }))
 const naturalExitServeOptions = { detached: false, killWithParent: false }
+
+test('isolated serve immediately diagnoses unexpected process exit after readiness', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'herdweb-serve-exit-fixture-'))
+	const configPath = join(dir, 'herdweb.config.mjs')
+	const trigger = join(dir, 'exit')
+	writeFileSync(
+		configPath,
+		`
+		import { watchFile, unwatchFile } from 'node:fs';
+		watchFile(${JSON.stringify(trigger)}, { interval: 20 }, (stat) => {
+			if (!stat.isFile()) return;
+			unwatchFile(${JSON.stringify(trigger)});
+			process.stderr.write('serve crash fixture\\n', () => process.exit(17));
+		});
+		export default {};
+	`,
+	)
+
+	try {
+		const serve = await startIsolatedServe({ configPath, command: ['cat'] })
+		let closeFailure: unknown
+		try {
+			const result = serve.exited.catch((error: unknown) => error)
+			writeFileSync(trigger, '')
+			await expect
+				.poll(() => Promise.race([result, Promise.resolve(null)]), { timeout: 2_000 })
+				.toEqual(
+					expect.objectContaining({
+						message: expect.stringMatching(/exit code 17[\s\S]*serve crash fixture/),
+					}),
+				)
+		} finally {
+			closeFailure = await serve.close().catch((error: unknown) => error)
+		}
+		expect(closeFailure).toBe(await serve.exited.catch((error: unknown) => error))
+		expect(existsSync(serve.home)).toBe(false)
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+})
 
 /** Keyboard input sent while not synced is dropped by design (with a "Not sent"
  *  notice) — marker text rendering only proves a past sync, not the state at

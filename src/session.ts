@@ -68,19 +68,34 @@ function toSignalValue(signal: number | undefined): number | null {
 	return typeof signal === 'number' ? signal : null
 }
 
-// Nested herdr client markers: when present, attach commands may treat the
-// launch as nested inside an existing client instead of attaching to the real session.
-function isNestedHerdrEnvVar(key: string): boolean {
-	return key.startsWith('HERDR')
-}
+// Herdr's scrub_herdr_runtime_env removes nested-client, routing and plugin state,
+// not the user's configuration. Pane runtime IDs are also local to the parent pane.
+const HERDR_RUNTIME_ENV = new Set([
+	'HERDR_ENV',
+	'HERDR_SESSION',
+	'HERDR_SOCKET_PATH',
+	'HERDR_CLIENT_SOCKET_PATH',
+	'HERDR_BIN_PATH',
+	'HERDR_WORKSPACE_ID',
+	'HERDR_TAB_ID',
+	'HERDR_PANE_ID',
+	'HERDR_PANE_RUNTIME_ID',
+])
 
 export function buildSessionEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	// Rebuild without HERDR_* markers — `delete` triggers biome noDelete,
-	// and `env.X = undefined` coerces to the string "undefined" on process.env
 	const rest = Object.fromEntries(
-		Object.entries(sourceEnv).filter(([key]) => !isNestedHerdrEnvVar(key)),
+		Object.entries(sourceEnv).filter(
+			([key]) => !HERDR_RUNTIME_ENV.has(key) && !key.startsWith('HERDR_PLUGIN_'),
+		),
 	)
 	return { ...rest, TERM: 'xterm-256color' }
+}
+
+function isClosedPtyError(error: unknown): boolean {
+	if (!(error instanceof Error)) return false
+	if ('code' in error && (error.code === 'EBADF' || error.code === 'ESRCH')) return true
+	// node-pty's native resize error has no code property.
+	return /^ioctl\(2\) failed, (EBADF|ESRCH)$/.test(error.message)
 }
 
 interface ActivityRecord {
@@ -98,7 +113,7 @@ export class SharedTerminalSession {
 	private readonly exitPromise: Promise<SessionExit>
 	private exitResolve: ((exit: SessionExit) => void) | null = null
 	private exited: SessionExit | null = null
-	private pendingMirrorWrite: Promise<void> = Promise.resolve()
+	private mirrorOutputSeq = 0
 	private pendingMirrorBytes = 0
 	private mirrorPaused = false
 	private outputSeq = 0
@@ -114,8 +129,6 @@ export class SharedTerminalSession {
 			cols: DEFAULT_COLS,
 			rows: DEFAULT_ROWS,
 			cwd: process.cwd(),
-			// Strip tmux client markers so `tmux new-session -A -s ...` attaches to
-			// the real session instead of behaving like a nested in-tmux command.
 			env: buildSessionEnv(process.env),
 		})
 
@@ -138,7 +151,7 @@ export class SharedTerminalSession {
 		this.pty.onData((data) => {
 			const seq = ++this.outputSeq
 			this.recordActivity(data)
-			this.enqueueMirrorWrite(data)
+			this.enqueueMirrorWrite(data, seq)
 
 			this.broadcast({ type: 'output', data, seq })
 		})
@@ -250,12 +263,17 @@ export class SharedTerminalSession {
 		switch (message.type) {
 			case 'input':
 				if (this.exited || this.terminalFailed) return
-				this.pty.write(message.data)
+				this.writePty(message.data)
 				return
 
 			case 'resize':
 				if (this.exited) return
-				this.pty.resize(message.cols, message.rows)
+				try {
+					this.pty.resize(message.cols, message.rows)
+				} catch (error) {
+					if (isClosedPtyError(error)) return
+					throw error
+				}
 				this.mirror.resize(message.cols, message.rows)
 				return
 
@@ -282,49 +300,48 @@ export class SharedTerminalSession {
 	}
 
 	private async snapshot(attachmentId: string): Promise<SessionSnapshot> {
-		for (;;) {
-			const pending = this.pendingMirrorWrite
-			await pending
-			if (this.pendingMirrorWrite !== pending) continue
+		// One FIFO barrier suffices even when more output is queued behind it.
+		await new Promise<void>((resolve) => this.mirror.write('', resolve))
+		// xterm may parse more chunks in the same turn before this continuation.
+		// Serialize the current mirror and watermark only the chunks it has parsed.
+		const linesTotal = this.mirror.buffer.normal.baseY
+		const mouseEncoding = this.serializeMouseEncoding()
+		const outputWatermark = this.mirrorOutputSeq
+		const candidate = (scrollback: number): SessionSnapshot => ({
+			type: 'snapshot',
+			data: this.serializeAddon.serialize({ scrollback }) + mouseEncoding,
+			sessionId: this.sessionId,
+			outputWatermark,
+			...(scrollback < linesTotal && {
+				historyTruncated: true,
+				linesOmitted: linesTotal - scrollback,
+			}),
+		})
+		const fits = (snapshot: SessionSnapshot): boolean =>
+			Buffer.byteLength(serialiseServerMessage({ ...snapshot, attachmentId }), 'utf8') <=
+			SNAPSHOT_BUDGET_BYTES
 
-			const linesTotal = this.mirror.buffer.normal.baseY
-			const mouseEncoding = this.serializeMouseEncoding()
-			const candidate = (scrollback: number): SessionSnapshot => ({
-				type: 'snapshot',
-				data: this.serializeAddon.serialize({ scrollback }) + mouseEncoding,
-				sessionId: this.sessionId,
-				outputWatermark: this.outputSeq,
-				...(scrollback < linesTotal && {
-					historyTruncated: true,
-					linesOmitted: linesTotal - scrollback,
-				}),
-			})
-			const fits = (snapshot: SessionSnapshot): boolean =>
-				Buffer.byteLength(serialiseServerMessage({ ...snapshot, attachmentId }), 'utf8') <=
-				SNAPSHOT_BUDGET_BYTES
-
-			const full = candidate(linesTotal)
-			if (linesTotal === 0 || fits(full)) return full
-			let best = candidate(0)
-			// The screen and terminal state are mandatory, even if they exceed the budget.
-			if (!fits(best)) return best
-			let low = 0
-			let high = linesTotal
-			while (high - low > 1) {
-				const mid = Math.floor((low + high) / 2)
-				const snapshot = candidate(mid)
-				if (fits(snapshot)) {
-					low = mid
-					best = snapshot
-				} else {
-					high = mid
-				}
+		const full = candidate(linesTotal)
+		if (linesTotal === 0 || fits(full)) return full
+		let best = candidate(0)
+		// The screen and terminal state are mandatory, even if they exceed the budget.
+		if (!fits(best)) return best
+		let low = 0
+		let high = linesTotal
+		while (high - low > 1) {
+			const mid = Math.floor((low + high) / 2)
+			const snapshot = candidate(mid)
+			if (fits(snapshot)) {
+				low = mid
+				best = snapshot
+			} else {
+				high = mid
 			}
-			return best
 		}
+		return best
 	}
 
-	private enqueueMirrorWrite(data: string): void {
+	private enqueueMirrorWrite(data: string, seq: number): void {
 		if (this.terminalFailed) return
 		const bytes = Buffer.byteLength(data, 'utf8')
 		this.pendingMirrorBytes += bytes
@@ -332,23 +349,28 @@ export class SharedTerminalSession {
 			this.pty.pause()
 			this.mirrorPaused = true
 		}
-		this.pendingMirrorWrite = this.pendingMirrorWrite
-			.then(() => {
-				if (this.terminalFailed) return
-				return new Promise<void>((resolve) => {
-					this.mirror.write(data, () => {
-						this.pendingMirrorBytes -= bytes
-						if (this.mirrorPaused && this.pendingMirrorBytes < MIRROR_LOW_WATERMARK_BYTES) {
-							this.pty.resume()
-							this.mirrorPaused = false
-						}
-						resolve()
-					})
-				})
+		try {
+			this.mirror.write(data, () => {
+				this.mirrorOutputSeq = seq
+				this.pendingMirrorBytes -= bytes
+				if (this.mirrorPaused && this.pendingMirrorBytes < MIRROR_LOW_WATERMARK_BYTES) {
+					this.pty.resume()
+					this.mirrorPaused = false
+				}
 			})
-			.catch(() => {
-				this.failTerminal()
-			})
+		} catch {
+			this.failTerminal()
+		}
+	}
+
+	private writePty(data: string): boolean {
+		try {
+			this.pty.write(data)
+			return true
+		} catch (error) {
+			if (isClosedPtyError(error)) return false
+			throw error
+		}
 	}
 
 	private handleInputAction(client: SessionClient, id: string, data: string): void {
@@ -369,11 +391,8 @@ export class SharedTerminalSession {
 			return
 		}
 
-		try {
-			this.pty.write(data)
-		} catch {
+		if (!this.writePty(data)) {
 			this.sendInputRejected(client, id, 'session-unavailable')
-			this.failTerminal()
 			return
 		}
 
