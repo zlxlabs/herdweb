@@ -6,8 +6,6 @@ type CliCommand = 'build' | 'inject' | 'init' | 'serve' | 'help' | 'version'
 interface ParsedCliArgs {
 	readonly command: CliCommand
 	readonly configPath?: string
-	readonly outputPath?: string
-	readonly dryRun: boolean
 	readonly port?: number
 	readonly host?: string
 	readonly basePath?: string
@@ -29,8 +27,6 @@ type ParseCliResult = ParseSuccess | ParseFailure
 
 interface ParseState {
 	configPath?: string
-	outputPath?: string
-	dryRun: boolean
 	port?: number
 	host?: string
 	basePath?: string
@@ -63,24 +59,6 @@ const flagDefs: readonly FlagDef[] = [
 		takesValue: true,
 		apply(value, state) {
 			state.configPath = value
-			return undefined
-		},
-	},
-	{
-		names: ['--output', '-o'],
-		validCommands: ['build'],
-		takesValue: true,
-		apply(value, state) {
-			state.outputPath = value
-			return undefined
-		},
-	},
-	{
-		names: ['--dry-run', '-n'],
-		validCommands: ['build', 'inject'],
-		takesValue: false,
-		apply(_value, state) {
-			state.dryRun = true
 			return undefined
 		},
 	},
@@ -164,7 +142,7 @@ function processFlag(
 
 const helpResult: ParseSuccess = {
 	ok: true,
-	value: { command: 'help', dryRun: false, noSleep: false, command_: [] },
+	value: { command: 'help', noSleep: false, command_: [] },
 }
 
 type ActionCommand = 'build' | 'inject' | 'init' | 'serve'
@@ -189,7 +167,7 @@ export function parseCliArgs(args: readonly string[]): ParseCliResult {
 	if (!commandToken || isHelpCommand(commandToken)) return helpResult
 
 	if (isVersionCommand(commandToken)) {
-		return { ok: true, value: { command: 'version', dryRun: false, noSleep: false, command_: [] } }
+		return { ok: true, value: { command: 'version', noSleep: false, command_: [] } }
 	}
 
 	if (!isActionCommand(commandToken)) {
@@ -197,7 +175,7 @@ export function parseCliArgs(args: readonly string[]): ParseCliResult {
 	}
 	const command = commandToken
 
-	const state: ParseState = { dryRun: false, noSleep: false }
+	const state: ParseState = { noSleep: false }
 	let trailingCommand: readonly string[] = []
 
 	for (let index = 1; index < args.length; index++) {
@@ -237,8 +215,6 @@ export function parseCliArgs(args: readonly string[]): ParseCliResult {
 		value: {
 			command,
 			configPath: state.configPath,
-			outputPath: state.outputPath,
-			dryRun: state.dryRun,
 			port: state.port,
 			host: state.host,
 			basePath: state.basePath,

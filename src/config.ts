@@ -521,7 +521,9 @@ export function mergeConfig(base: HerdwebConfig, overrides: HerdwebConfigOverrid
 		drawer: { buttons: drawerButtons },
 		targetMode: targetInput === undefined ? base.targetMode : 'explicit',
 		targets,
-		defaultTargetId: overrides.defaultTargetId ?? base.defaultTargetId,
+		defaultTargetId:
+			overrides.defaultTargetId ??
+			(targetInput !== undefined && base.targetMode === 'single' ? '' : base.defaultTargetId),
 	}
 }
 

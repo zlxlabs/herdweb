@@ -14,31 +14,21 @@ describe('parseCliArgs', () => {
 		}
 	})
 
-	test('parses build with config, output and dry-run', () => {
-		const result = parseCliArgs([
-			'build',
-			'--config',
-			'./herdweb.config.ts',
-			'--output',
-			'dist/x.html',
-			'--dry-run',
-		])
+	test('parses build with config', () => {
+		const result = parseCliArgs(['build', '--config', './herdweb.config.ts'])
 		expect(result.ok).toBe(true)
 		if (result.ok) {
 			expect(result.value.command).toBe('build')
 			expect(result.value.configPath).toBe('./herdweb.config.ts')
-			expect(result.value.outputPath).toBe('dist/x.html')
-			expect(result.value.dryRun).toBe(true)
 		}
 	})
 
 	test('parses inject short flags', () => {
-		const result = parseCliArgs(['inject', '-c', './cfg.ts', '-n'])
+		const result = parseCliArgs(['inject', '-c', './cfg.ts'])
 		expect(result.ok).toBe(true)
 		if (result.ok) {
 			expect(result.value.command).toBe('inject')
 			expect(result.value.configPath).toBe('./cfg.ts')
-			expect(result.value.dryRun).toBe(true)
 		}
 	})
 
@@ -208,7 +198,7 @@ describe('parseCliArgs', () => {
 		const result = parseCliArgs(['inject', '--output', 'x.html'])
 		expect(result.ok).toBe(false)
 		if (!result.ok) {
-			expect(result.error).toContain("only valid for 'build'")
+			expect(result.error).toContain('Unknown flag')
 		}
 	})
 
@@ -236,11 +226,11 @@ describe('parseCliArgs', () => {
 		}
 	})
 
-	test('rejects --output when next token is a flag', () => {
+	test('rejects removed --output flag', () => {
 		const result = parseCliArgs(['build', '--output', '--dry-run'])
 		expect(result.ok).toBe(false)
 		if (!result.ok) {
-			expect(result.error).toContain('Missing value for --output')
+			expect(result.error).toContain('Unknown flag')
 		}
 	})
 

@@ -40,9 +40,10 @@ describe('assertValidConfigOverrides', () => {
 	})
 
 	test.each([{ enabled: true, doubao: { apiKey: '' } }, { enabled: true }])(
-		'rejects enabling ASR without a non-empty API key: %#',
+		'rejects resolved ASR without a non-empty API key: %#',
 		(asr) => {
-			const message = getValidationMessage({ asr }, assertValidConfigOverrides)
+			expect(() => assertValidConfigOverrides({ asr })).not.toThrow()
+			const message = getValidationMessage(defineConfig({ asr }), assertValidResolvedConfig)
 			expect(message).toContain('config.asr.doubao.apiKey')
 			expect(message).toContain('redacted')
 			expect(message).not.toContain('sk-secret')
@@ -617,6 +618,12 @@ describe('assertValidConfigOverrides', () => {
 })
 
 describe('assertValidResolvedConfig', () => {
+	test('explicit targets require a supplied default even when named default', () => {
+		const targets = [{ id: 'default', name: 'Default', command: ['sh'] }]
+		expect(() => assertValidConfigOverrides({ targets })).not.toThrow()
+		expect(() => assertValidResolvedConfig(defineConfig({ targets }))).toThrow()
+		expect(() => assertValidResolvedConfig(defineConfig({ targets, defaultTargetId: 'default' }))).not.toThrow()
+	})
 	test('accepts defaultConfig', () => {
 		expect(() => assertValidResolvedConfig(defaultConfig)).not.toThrow()
 		expect(defaultConfig.gestures.scroll.linesPerWheel).toBe(1)
