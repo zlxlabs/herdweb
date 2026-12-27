@@ -253,6 +253,31 @@ describe('CLI command validation', () => {
 		expect(scaffold).not.toContain("from 'herdweb'")
 		expect(scaffold).not.toContain('defineConfig(')
 	})
+	test('loads split ASR and target configuration', async () => {
+		const dir = createTempDir()
+		const configPath = writeConfig(
+			dir,
+			"export default { asr: { enabled: true, autoEnter: true }, targets: [{ id: 'default', name: 'Default', command: ['sh'] }] }",
+		)
+		writeFileSync(
+			join(dir, 'herdweb.config.local.ts'),
+			"export default { asr: { doubao: { apiKey: 'secret' } }, defaultTargetId: 'default' }",
+		)
+		const result = await runCli(['serve', '--config', configPath, '--', 'sh'])
+		expect(result.stderr).toContain('Explicit targets')
+		expect(result.stderr).not.toContain('secret')
+	})
+
+	test('rejects explicit default target without user defaultTargetId', async () => {
+		const dir = createTempDir()
+		const configPath = writeConfig(
+			dir,
+			"export default { targets: [{ id: 'default', name: 'Default', command: ['sh'] }] }",
+		)
+		const result = await runCli(['serve', '--config', configPath])
+		expect(result.stderr).toContain('invalid target configuration')
+	})
+
 	test('serve fails fast with nested validation errors', async () => {
 		const dir = createTempDir()
 		const configPath = writeConfig(

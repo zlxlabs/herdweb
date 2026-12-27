@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'vitest'
 import { defineConfig } from '../src/config'
-import { ConfigValidationError, assertValidConfigOverrides } from '../src/config-validate'
+import {
+	ConfigValidationError,
+	assertValidConfigOverrides,
+	assertValidResolvedConfig,
+} from '../src/config-validate'
 import type { HerdwebConfigOverrides } from '../src/types'
 
 const target = (id = 'local') => ({ id, name: 'Target', command: ['herdr', id] })
@@ -34,7 +38,7 @@ describe('target config resolution', () => {
 			{ targets: [target('one')], defaultTargetId: 'missing' },
 			{ targets: [target('one')] },
 		])
-			invalid(value)
+			expect(() => assertValidResolvedConfig(resolve(value))).toThrow(ConfigValidationError)
 		invalidTarget({ imageDrop: 'other' })
 	})
 	test('enforces id, name, command, and UTF-8 limits', () => {

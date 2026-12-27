@@ -5,7 +5,7 @@
 # bin dir ships a bundled npm that would otherwise shadow this pin.
 "npm:npm" = "11"
 node = "22"
-pnpm = "11"
+"npm:pnpm" = "11"
 python = "3"
 typos = "latest"
 hk = "latest"

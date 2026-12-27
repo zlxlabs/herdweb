@@ -405,10 +405,7 @@ const asrOverridesBaseSchema = v.strictObject({
 	doubao: v.optional(doubaoAsrOverridesSchema),
 	autoEnter: v.optional(v.boolean()),
 })
-const asrOverridesSchema = v.pipe(
-	asrOverridesBaseSchema,
-	asrApiKeyCheck<v.InferOutput<typeof asrOverridesBaseSchema>>(),
-)
+const asrOverridesSchema = asrOverridesBaseSchema
 
 const doubaoAsrResolvedSchema = v.strictObject({
 	apiKey: v.string(),
@@ -651,7 +648,6 @@ const herdwebConfigOverridesBaseSchema = v.strictObject({
 export const herdwebConfigOverridesSchema = v.pipe(
 	herdwebConfigOverridesBaseSchema,
 	voiceInputPlacementCheck<v.InferOutput<typeof herdwebConfigOverridesBaseSchema>>(),
-	targetConfigCheck<v.InferOutput<typeof herdwebConfigOverridesBaseSchema>>(false),
 )
 
 /** Schema for fully resolved config (all required fields, plain button arrays) */

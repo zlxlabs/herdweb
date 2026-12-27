@@ -61,10 +61,10 @@ Usage:
     Start herdweb with a built-in web terminal, PWA support, and the configured command.
     Default host: 127.0.0.1. Default port: 7681. Default command: herdr --session default
 
-  herdweb build [--config <path>] [--output <path>] [--dry-run]
+  herdweb build [--config <path>]
     Deprecated. herdweb no longer patches ttyd HTML.
 
-  herdweb inject [--config <path>] [--dry-run]
+  herdweb inject [--config <path>]
     Deprecated. herdweb no longer patches ttyd HTML.
 
   herdweb init
@@ -78,11 +78,9 @@ Usage:
 
 Flags:
   -c, --config <path>  Use a specific config file (serve/build/inject)
-  -o, --output <path>  Deprecated build output path flag
   -p, --port <n>       Port to serve on (serve only, default 7681)
       --host <addr>    Host/interface to bind (serve only, default 127.0.0.1)
       --base-path <p>  Mount herdweb under a URL prefix such as /random-token
-  -n, --dry-run        Deprecated build/inject dry-run flag
       --no-sleep       Prevent macOS sleep while serving (caffeinate -s, serve only)
 
 Examples:
@@ -246,7 +244,12 @@ async function loadConfigFromFile(abs: string, usedLegacy: boolean): Promise<Loa
 	const sharedConfig = defineConfig(defaultExport)
 	const { overrides: localOverrides, localSource } = await loadLocalOverridesForConfig(abs)
 	const config =
-		localOverrides !== undefined ? mergeConfig(sharedConfig, localOverrides) : sharedConfig
+		localOverrides !== undefined
+			? mergeConfig(sharedConfig, {
+					...localOverrides,
+					defaultTargetId: localOverrides.defaultTargetId ?? defaultExport.defaultTargetId,
+				})
+			: sharedConfig
 	const sourceLabel = localSource !== undefined ? `${abs} + ${localSource}` : abs
 	assertValidResolvedOrThrow(config, sourceLabel)
 	return { config, source: sourceLabel }
@@ -312,7 +315,7 @@ async function main(): Promise<void> {
 			}
 			const template = `export default {
   // name: 'herdweb',              // app name (tab title, PWA home screen label)
-  // theme: 'catppuccin-mocha',
+  // theme: { background: '#1e1e2e' },
   // font: {
   //   family: 'JetBrainsMono NFM, monospace',
   //   mobileSizeDefault: 13,   // drawer Font -/+ adjustments persist (localStorage)
@@ -322,11 +325,11 @@ async function main(): Promise<void> {
   // Toolbar/drawer accept a plain array (replace) or a function (transform).
   // The toolbar is a single row by default (row2 defaults to an empty array):
   //
-  // toolbar: { row1: [{ id, label, description, action }], row2: [...] },
+  // toolbar: { row1: [{ id: 'esc', label: 'Esc', description: 'Escape', action: { type: 'send', data: '\\x1b' } }] },
   //
   // drawer: {
   //   buttons: [
-  //     { id: 'sessions', label: 'Sessions', description: 'Choose tmux session', action: { type: 'send', data: '\\x02s' } },
+  //     { id: 'sessions', label: 'Sessions', description: 'Choose session', action: { type: 'send', data: '\\x02s' } },
   //   ],
   // },
   //
@@ -344,13 +347,13 @@ async function main(): Promise<void> {
   // gestures: {
   //   swipe: {
   //     enabled: false,        // default off — horizontal swipes scroll the toolbar row; opt in for swipe-to-switch-window
-  //     left: '\\x02n',          // data sent on swipe left (default: next tmux window)
-  //     right: '\\x02p',         // data sent on swipe right (default: prev tmux window)
-  //     leftLabel: 'Next tmux window',
-  //     rightLabel: 'Previous tmux window',
+  //     left: '\\x02n',          // data sent on swipe left (default: next window)
+  //     right: '\\x02p',         // data sent on swipe right (default: prev window)
+  //     leftLabel: 'Next window',
+  //     rightLabel: 'Previous window',
   //   },
   //   pinch: { enabled: true },
-  //   scroll: { strategy: 'wheel', sensitivity: 40 },
+  //   scroll: { strategy: 'keys' },
   // },
   // mobile: {
   //   initData: '\\x02z',        // send on load when viewport < widthThreshold (auto-zoom pane)
