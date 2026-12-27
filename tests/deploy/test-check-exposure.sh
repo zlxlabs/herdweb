@@ -53,6 +53,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def gate_403(self, body=b"FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK"):
+        self.respond(403, body, **{"Content-Type": "text/html; charset=UTF-8", "cf-mitigated": "challenge"})
+
     def do_GET(self):
         if self.path == base_path + "/":
             if mode == "exposed":
@@ -82,7 +85,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(403, b"Forbidden", **{"Content-Type": "text/plain; charset=UTF-8"})
             return
         if mode == "protected" or (mode == "default-only" and force_http11):
-            self.respond(403, b"FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK")
+            self.gate_403()
+            return
+        if mode == "html-gate":
+            self.respond(403, b"FAKE_PROTECTED_BODY_SHOULD_NOT_LEAK", **{"Content-Type": "text/html; charset=UTF-8"})
+            return
+        if mode == "opaque-403":
+            self.respond(403, b"Access denied", **{"Content-Type": "text/plain; charset=UTF-8"})
+            return
+        if mode == "huge-gate":
+            self.send_response(403)
+            self.send_header("Content-Length", "100000000")
+            self.send_header("Content-Type", "text/html; charset=UTF-8")
+            self.send_header("cf-mitigated", "challenge")
+            self.end_headers()
+            self.close_connection = True
             return
         if self.headers.get("Upgrade") != "websocket" or self.headers.get("Sec-WebSocket-Version") != "13":
             self.respond(400)
@@ -129,8 +146,13 @@ run_check() {
     [[ "$output" == *'FAIL: WebSocket 未受保护（status=101；http1.1=false）'* ]] || fail "$label missed the default protocol upgrade"
     [[ "$output" != *'FAIL: WebSocket 未受保护（status=101；http1.1=true）'* ]] || fail "$label did not distinguish the two probes"
   fi
-  if [[ "$label" == protected ]]; then
-    [[ "$output" == *'PASS: 协议假阴性护栏 http1.1=403 default=403'* ]] || fail 'protected did not report the protocol guard PASS'
+  if [[ "$label" == protected || "$label" == html-gate || "$label" == huge-gate ]]; then
+    [[ "$output" == *'PASS: 协议假阴性护栏 http1.1=403 default=403'* ]] || fail "$label did not report the protocol guard PASS"
+  fi
+  if [[ "$label" == opaque-403 ]]; then
+    [[ "$output" == *'纯文本响应且无前置身份门特征'* ]] || fail 'opaque-403 did not explain missing gate evidence'
+    [[ "$output" != *'PASS: 协议假阴性护栏'* ]] || fail 'opaque-403 treated a plain 403 as a gate PASS'
+    [[ "$output" != *'Access denied'* ]] || fail 'opaque-403 leaked the WebSocket response body'
   fi
   if [[ "$label" == origin-rewrite ]]; then
     [[ "$output" == *'可能是反代重写了 Host/Origin'* ]] || fail 'origin-rewrite did not explain the suspicious 403'
@@ -154,6 +176,9 @@ start_server default-only; run_check default-only 1; stop_server
 start_server http11-disconnected; run_check http11-disconnected 1; stop_server
 start_server ws-not-found; run_check ws-not-found 2; stop_server
 start_server origin-rewrite; run_check origin-rewrite 2; stop_server
+start_server opaque-403; run_check opaque-403 2; stop_server
+start_server html-gate; run_check html-gate 0; stop_server
+start_server huge-gate; run_check huge-gate 0; stop_server
 start_server protected
 run_check protected 0
 run_check protected 0 "http://127.0.0.1:$SERVER_PORT"
