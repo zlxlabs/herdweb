@@ -114,6 +114,22 @@ describe('doubao SAUC protocol', () => {
 		expect(frame.payloadText).toContain('body too short')
 	})
 
+	test('preserves the exact non-JSON error payload and its code', () => {
+		const payload = new TextEncoder().encode('quota exceeded')
+		const bytes = new Uint8Array(12 + payload.byteLength)
+		bytes.set([0x11, 0xf0, 0x00, 0])
+		new DataView(bytes.buffer).setUint32(4, 45000292)
+		new DataView(bytes.buffer).setUint32(8, payload.byteLength)
+		bytes.set(payload, 12)
+		expect(decodeFrame(bytes)).toEqual({
+			kind: 'error',
+			flags: 0,
+			errorCode: 45000292,
+			payload,
+			payloadText: 'quota exceeded',
+		})
+	})
+
 	test('rejects a server response with invalid JSON payload', () => {
 		const bytes = Uint8Array.from([0x11, 0x90, 0x10, 0, 0, 0, 0, 1, 0x7b])
 		expect(() => decodeFrame(bytes)).toThrow('payload is not valid JSON')

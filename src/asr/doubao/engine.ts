@@ -17,6 +17,15 @@ const CLOSING = 2
 const CLOSED = 3
 const BACKPRESSURE_INTERVAL_MS = 100
 const BACKPRESSURE_LIMIT_BYTES = PCM_SAMPLE_RATE * 2 * 2
+const CONNECT_TIMEOUT_MS = 5_000
+const PROVIDER_DIAGNOSTIC_LIMIT = 256
+// Log fixed diagnostic labels, never a substring of the provider's untrusted payload.
+const PROVIDER_DIAGNOSTICS = [
+	'quota exceeded for types: concurrency',
+	'body too short',
+	'mismatch sequence',
+	'decode ws request failed',
+] as const
 const FINAL_TIMEOUT_MS = 3_000
 const CAPTURE_FLUSH_TIMEOUT_MS = 3_000
 /** Keep-alive holds the mic this long after stop(); not a user config. */
@@ -59,8 +68,14 @@ function unsubscribe<T>(handlers: Set<T>, handler: T): AsrUnsubscribe {
 }
 
 function errorCode(error: unknown): AsrErrorCode {
-	if (error instanceof DOMException && error.name === 'NotAllowedError') {
+	if (error instanceof Error && error.name === 'NotAllowedError') {
 		return 'permission-denied'
+	}
+	if (error instanceof Error && error.name === 'NotFoundError') {
+		return 'microphone-not-found'
+	}
+	if (error instanceof Error && error.name === 'NotReadableError') {
+		return 'microphone-unreadable'
 	}
 	if (error instanceof Error && error.name === 'NotSupportedError') {
 		return 'audio-context'
@@ -636,7 +651,7 @@ export class DoubaoEngine implements AsrEngine {
 		return unsubscribe(this.errorHandlers, handler)
 	}
 
-	async start(): Promise<void> {
+	async start(onCaptureStarting?: () => void): Promise<void> {
 		if (this.state !== 'idle') throw new Error('ASR engine is busy')
 		const epoch = ++this.epoch
 		this.transition(['idle'], 'starting', 'start')
@@ -659,6 +674,7 @@ export class DoubaoEngine implements AsrEngine {
 		try {
 			await this.openSocket(epoch)
 			if (!this.isCurrent(epoch, 'starting')) return
+			onCaptureStarting?.()
 			await this.capture.start(
 				(samples) => {
 					if (epoch === this.epoch) this.sendPcm(samples)
@@ -736,7 +752,12 @@ export class DoubaoEngine implements AsrEngine {
 			}
 		}
 		socket.onerror = runtimeError
+		let handshakeTimer: ReturnType<typeof setTimeout> | undefined
 		await new Promise<void>((resolve, reject) => {
+			handshakeTimer = setTimeout(
+				() => reject(new Error('ASR websocket handshake timed out')),
+				CONNECT_TIMEOUT_MS,
+			)
 			rejectHandshake = reject
 			this.handshakeReject = reject
 			socket.onopen = () => {
@@ -749,7 +770,6 @@ export class DoubaoEngine implements AsrEngine {
 					return
 				}
 				opened = true
-				socket.send(createFullRequest({ uid: this.options.uid }))
 				resolve()
 			}
 			socket.onerror = (event) => {
@@ -757,10 +777,13 @@ export class DoubaoEngine implements AsrEngine {
 				reject(new Error('ASR websocket connection failed'))
 			}
 		}).finally(() => {
+			clearTimeout(handshakeTimer)
 			rejectHandshake = undefined
 			this.handshakeReject = undefined
 		})
+		if (!this.isCurrent(epoch, 'starting')) return
 		socket.onerror = runtimeError
+		socket.send(createFullRequest({ uid: this.options.uid }))
 	}
 
 	private handleMessage(data: unknown, epoch: number): void {
@@ -775,6 +798,13 @@ export class DoubaoEngine implements AsrEngine {
 		try {
 			const frame = decodeFrame(bytes)
 			if (frame.kind === 'error') {
+				const prefix = frame.payloadText.slice(0, PROVIDER_DIAGNOSTIC_LIMIT).toLowerCase()
+				console.error('DOUBAO-PROVIDER-ERROR', {
+					errorCode: frame.errorCode,
+					reason: PROVIDER_DIAGNOSTICS.find((label) => prefix.includes(label)) ?? '[redacted]',
+					payloadBytes: frame.payload.byteLength,
+					truncated: frame.payloadText.length > PROVIDER_DIAGNOSTIC_LIMIT,
+				})
 				this.fail('provider-error', epoch)
 				return
 			}

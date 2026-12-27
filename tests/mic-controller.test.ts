@@ -209,6 +209,7 @@ beforeEach(() => {
 afterEach(() => {
 	localStorage.clear()
 	_resetTouchGuard()
+	vi.unstubAllGlobals()
 	GlobalRegistrator.unregister()
 	vi.useRealTimers()
 	vi.restoreAllMocks()
@@ -549,15 +550,20 @@ describe('mic-controller tap-to-toggle state machine', () => {
 		harness.controller.dispose()
 	})
 
-	test('waiting-final timeout preserves recognized text for manual sending', async () => {
+	test('waiting-final timeout preserves the latest partial even before its animation frame', async () => {
 		const harness = createHarness()
 		await startRecording(harness)
-		harness.engine.emitPartial('keep me')
+		harness.engine.emitPartial('older partial')
 		vi.advanceTimersByTime(20)
 		dispatchTap(harness.button)
-		vi.advanceTimersByTime(3_000)
+		vi.advanceTimersByTime(2_999)
+		harness.engine.emitPartial('keep me')
+		expect(harness.controller.preview.input.value).toBe('older partial')
+		vi.advanceTimersByTime(1)
 		expect(harness.controller.state).toBe('preview')
 		expect(harness.controller.preview.input.value).toBe('keep me')
+		vi.advanceTimersByTime(20)
+		expect(harness.controller.preview.message.textContent).toContain('Ready to send')
 		Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
 		expect(() => document.dispatchEvent(new Event('visibilitychange'))).not.toThrow()
 		expect(harness.controller.state).toBe('preview')
@@ -566,13 +572,13 @@ describe('mic-controller tap-to-toggle state machine', () => {
 		harness.controller.dispose()
 	})
 
-	test('permission denial enters error and Mic tap starts a new session', async () => {
+	test('permission denial returns to idle and Mic tap starts a new session', async () => {
 		const harness = createHarness()
 		dispatchTap(harness.button)
 		harness.engine.rejectStart(new DOMException('permission denied', 'NotAllowedError'))
 		await Promise.resolve()
 		await Promise.resolve()
-		expect(harness.controller.state).toBe('error')
+		expect(harness.controller.state).toBe('idle')
 		expect(harness.controller.preview.message.textContent).toContain('permission')
 		dispatchTap(harness.button)
 		expect(harness.controller.state).toBe('connecting')
@@ -587,13 +593,38 @@ describe('mic-controller tap-to-toggle state machine', () => {
 		harness.controller.dispose()
 	})
 
-	test('connection timeout enters error and audio interruption keeps the composer visible', async () => {
-		const timeout = createHarness()
-		dispatchTap(timeout.button)
-		vi.advanceTimersByTime(5_000)
-		expect(timeout.controller.state).toBe('error')
-		timeout.controller.dispose()
+	test.each(['send', 'record'] as const)(
+		'after an empty recording error, can type and %s',
+		async (action) => {
+			const harness = createHarness()
+			await startRecording(harness)
+			harness.engine.emitError('socket-closed')
+			const { input, message } = harness.controller.preview
+			expect(input.value).toBe('')
+			expect(input.readOnly).toBe(false)
+			expect(message.textContent).toContain('closed before the final result')
+			const draft = 'escape the error without losing this draft'
+			input.value = draft
+			input.dispatchEvent(new Event('input', { bubbles: true }))
+			if (action === 'send') {
+				dispatchPreviewTap(harness, 'send')
+				await vi.advanceTimersByTimeAsync(0)
+				expect(harness.term.sent).toEqual([draft])
+			} else {
+				dispatchTap(harness.button)
+				expect(harness.engine.starts).toBe(2)
+				expect(input.value).toBe(draft)
+				expect(JSON.parse(localStorage.getItem('herdweb:composer:v1:/:default') ?? '')).toEqual({
+					version: 1,
+					draft,
+					pending: null,
+				})
+			}
+			harness.controller.dispose()
+		},
+	)
 
+	test('audio interruption keeps the composer visible with text', async () => {
 		const withPartial = createHarness()
 		await startRecording(withPartial)
 		withPartial.engine.emitPartial('keep interrupted text')
@@ -605,11 +636,13 @@ describe('mic-controller tap-to-toggle state machine', () => {
 		expect(withPartial.controller.preview.input.readOnly).toBe(false)
 		expect(withPartial.controller.preview.message.textContent).toContain('interrupted')
 		withPartial.controller.dispose()
+	})
 
+	test('audio interruption keeps the composer visible without text', async () => {
 		const withoutPartial = createHarness()
 		await startRecording(withoutPartial)
 		withoutPartial.engine.emitError('audio-interrupted')
-		expect(withoutPartial.controller.state).toBe('error')
+		expect(withoutPartial.controller.state).toBe('idle')
 		expect(withoutPartial.controller.preview.isOpen()).toBe(true)
 		expect(withoutPartial.controller.preview.message.textContent).toContain('interrupted')
 		withoutPartial.controller.dispose()
@@ -631,7 +664,7 @@ describe('mic-controller tap-to-toggle state machine', () => {
 		const first = createHarness()
 		await startRecording(first)
 		first.engine.emitError('audio-interrupted')
-		expect(first.controller.state).toBe('error')
+		expect(first.controller.state).toBe('idle')
 		expect(first.controller.preview.isOpen()).toBe(true)
 		expect(first.controller.preview.message.textContent).toContain('interrupted')
 		first.controller.dispose()
@@ -951,33 +984,50 @@ describe('preview injection', () => {
 	})
 })
 
-describe('createdEngine capture release on hidden', () => {
-	function stubOwnedEngineEnv(): void {
-		Object.defineProperty(globalThis, 'isSecureContext', { configurable: true, value: true })
+describe('created DoubaoEngine capture', () => {
+	function stubOwnedEngineEnv(getUserMedia = async () => ({ getTracks: () => [] })): void {
+		vi.stubGlobal('isSecureContext', true)
 		Object.defineProperty(navigator, 'mediaDevices', {
 			configurable: true,
-			value: { getUserMedia: async () => ({ getTracks: () => [] }) },
+			value: { getUserMedia },
 		})
-		vi.stubGlobal('AudioContext', class {})
-		vi.stubGlobal('AudioWorkletNode', class {})
-		vi.stubGlobal(
-			'WebSocket',
-			class {
-				readyState = 1
-				send(): void {}
-				close(): void {}
-			},
-		)
+		class FakeAudioContext {
+			state = 'running'
+			sampleRate = 16_000
+			audioWorklet = { addModule: async () => {} }
+			createMediaStreamSource() {
+				return { connect() {}, disconnect() {} }
+			}
+			async close() {}
+		}
+		class FakeAudioWorkletNode {
+			port = {
+				onmessage: (_event: { data: { type: string } }) => {},
+				postMessage: ({ type }: { type: string }) => {
+					if (type === 'flush')
+						queueMicrotask(() => this.port.onmessage({ data: { type: 'flush-ack' } }))
+				},
+				close() {},
+			}
+			connect() {}
+			disconnect() {}
+		}
+		class FakeWebSocket {
+			readyState = 1
+			bufferedAmount = 0
+			onopen: (() => void) | null = null
+			constructor() {
+				queueMicrotask(() => this.onopen?.())
+			}
+			send(): void {}
+			close(): void {}
+		}
+		vi.stubGlobal('AudioContext', FakeAudioContext)
+		vi.stubGlobal('AudioWorkletNode', FakeAudioWorkletNode)
+		vi.stubGlobal('WebSocket', FakeWebSocket)
 	}
 
 	function createOwnedController() {
-		stubOwnedEngineEnv()
-		const releaseCapture = vi
-			.spyOn(DoubaoEngine.prototype, 'releaseCapture')
-			.mockResolvedValue(undefined)
-		vi.spyOn(DoubaoEngine.prototype, 'start').mockResolvedValue(undefined)
-		vi.spyOn(DoubaoEngine.prototype, 'stop').mockResolvedValue(undefined)
-		vi.spyOn(DoubaoEngine.prototype, 'dispose').mockResolvedValue(undefined)
 		const term = mockTerminalWithSent()
 		const config = defineConfig({
 			asr: { enabled: true, doubao: { apiKey: 'test-key' } },
@@ -991,11 +1041,57 @@ describe('createdEngine capture release on hidden', () => {
 		const button = document.createElement('button')
 		controller.attachMicButton(button)
 		document.body.append(button)
-		return { controller, button, releaseCapture }
+		return { controller, button }
+	}
+
+	test('allows recording after six seconds waiting for microphone permission', async () => {
+		const getUserMedia = vi.fn(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 6_000))
+			return { getTracks: () => [] }
+		})
+		stubOwnedEngineEnv(getUserMedia)
+		const { controller, button } = createOwnedController()
+		dispatchTap(button)
+		await vi.advanceTimersByTimeAsync(5_000)
+		expect(getUserMedia).toHaveBeenCalledWith({ audio: true })
+		expect(controller.state).toBe('permission-requesting')
+		expect(controller.preview.message.textContent).toContain('Requesting microphone')
+		await vi.advanceTimersByTimeAsync(1_000)
+		expect(controller.state).toBe('recording')
+		expect(controller.preview.message.textContent).toContain('Listening')
+		controller.dispose()
+		await vi.advanceTimersByTimeAsync(3_000)
+	})
+
+	test.each([
+		['NotAllowedError', 'Microphone permission was denied.'],
+		['NotFoundError', 'No microphone was found. Connect a microphone and try again.'],
+		['NotReadableError', 'Could not access the microphone. Check if another app is using it.'],
+	])('shows a microphone-specific message for %s', async (name, message) => {
+		stubOwnedEngineEnv(async () => {
+			throw new DOMException('capture failed', name)
+		})
+		const { controller, button } = createOwnedController()
+		dispatchTap(button)
+		await vi.advanceTimersByTimeAsync(0)
+		expect(controller.state).toBe('idle')
+		expect(controller.preview.message.textContent).toBe(message)
+		controller.dispose()
+	})
+
+	function createReleaseCaptureHarness() {
+		stubOwnedEngineEnv()
+		const releaseCapture = vi
+			.spyOn(DoubaoEngine.prototype, 'releaseCapture')
+			.mockResolvedValue(undefined)
+		vi.spyOn(DoubaoEngine.prototype, 'start').mockResolvedValue(undefined)
+		vi.spyOn(DoubaoEngine.prototype, 'stop').mockResolvedValue(undefined)
+		vi.spyOn(DoubaoEngine.prototype, 'dispose').mockResolvedValue(undefined)
+		return { ...createOwnedController(), releaseCapture }
 	}
 
 	test('releases capture when hidden while idle', () => {
-		const { controller, releaseCapture } = createOwnedController()
+		const { controller, releaseCapture } = createReleaseCaptureHarness()
 		expect(controller.state).toBe('idle')
 		Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
 		document.dispatchEvent(new Event('visibilitychange'))
@@ -1004,7 +1100,7 @@ describe('createdEngine capture release on hidden', () => {
 	})
 
 	test('cancels a live session and releases capture when hidden', async () => {
-		const { controller, button, releaseCapture } = createOwnedController()
+		const { controller, button, releaseCapture } = createReleaseCaptureHarness()
 		dispatchTap(button)
 		await Promise.resolve()
 		await Promise.resolve()
@@ -1018,7 +1114,7 @@ describe('createdEngine capture release on hidden', () => {
 	})
 
 	test('does not release capture when returning to visible', () => {
-		const { controller, releaseCapture } = createOwnedController()
+		const { controller, releaseCapture } = createReleaseCaptureHarness()
 		Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
 		document.dispatchEvent(new Event('visibilitychange'))
 		expect(releaseCapture).not.toHaveBeenCalled()

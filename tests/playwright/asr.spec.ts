@@ -62,12 +62,12 @@ test.describe('Voice composer tap-to-toggle input', () => {
 			})
 		})
 
+		await page.goto(serve.url)
+		await expect.poll(() => page.evaluate(() => window.term?.isConnected())).toBe(true)
 		for (let attempt = 0; attempt < 5; attempt++) {
 			currentText = `printf '\\x4f\\x55\\x54\\x50\\x55\\x54-${attempt}\\n'`
 			const outputMarker = `OUTPUT-${attempt}`
 			expect(currentText).not.toContain(outputMarker)
-			await page.goto(serve.url)
-			await page.waitForSelector('#wt-toolbar [data-herdweb-action="voice-input"]')
 			const entry = page.locator('[data-herdweb-action="voice-input"]')
 			await expect(entry).toBeVisible()
 			await expect(entry).toHaveAttribute('aria-label', 'Voice composer')
@@ -101,8 +101,8 @@ test.describe('Voice composer tap-to-toggle input', () => {
 
 			const mic = composer.locator('[data-herdweb-control="composer-mic"]')
 			await mic.click()
-			await page.waitForTimeout(450)
 			await expect(mic).toHaveAttribute('data-mic-state', 'recording')
+			await expect(composer.locator('textarea')).toHaveValue('partial')
 			await expect(composer.locator('textarea')).toHaveAttribute('readonly', '')
 			if (attempt === 0) await page.screenshot({ path: 'test-results/voice-recording.png' })
 
@@ -122,6 +122,7 @@ test.describe('Voice composer tap-to-toggle input', () => {
 			await expect(composer.locator('textarea')).toHaveValue('')
 			await expect(page.locator('body')).toHaveClass(/wt-composer-open/)
 			await expect(page.locator('#wt-toolbar')).toBeHidden()
+			await composer.getByRole('button', { name: 'Close voice composer' }).click()
 		}
 		expect(asrFrames.some((frame) => ((frame[1] ?? 0) & 0x0f) === 3)).toBe(true)
 		expect(frameCounts.fullRequest).toBeGreaterThanOrEqual(5)
@@ -234,6 +235,57 @@ test.describe('Voice composer tap-to-toggle input', () => {
 			)
 			.toBe(1)
 	})
+})
+
+test('ASR connection failures still allow manual Send and a draft-preserving Mic retry', async ({
+	page,
+	serve,
+}) => {
+	// Keep capture pending so the routed socket deterministically fails before any partial arrives.
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, 'mediaDevices', {
+			configurable: true,
+			value: { getUserMedia: () => new Promise<MediaStream>(() => {}) },
+		})
+	})
+	let failedConnections = 0
+	await page.routeWebSocket('wss://openspeech.bytedance.com/**', (socket) => {
+		socket.onMessage((message) => {
+			if (frameType(message).type !== 1) return
+			failedConnections++
+			void socket.close({ code: 1011, reason: 'fixture connection failure' })
+		})
+	})
+	await page.goto(serve.url)
+	await expect.poll(() => page.evaluate(() => window.term?.isConnected())).toBe(true)
+	await page.locator('[data-herdweb-action="voice-input"]').click()
+	const composer = page.getByRole('dialog', { name: 'Voice composer' })
+	const mic = composer.getByRole('button', { name: 'Toggle microphone' })
+	const input = composer.getByRole('textbox')
+	const errorMessage = composer.getByText(
+		'Voice service connection failed. Check the key and network.',
+	)
+
+	await mic.click()
+	await expect(errorMessage).toBeVisible()
+	await expect(input).toHaveValue('')
+	await input.fill("printf '%s%s\\n' VOICE-RECOVERY -OK")
+	await composer.getByRole('button', { name: 'Send', exact: true }).click()
+	await expect(page.locator('#terminal .xterm-rows')).toContainText('VOICE-RECOVERY-OK')
+	await expect(input).toHaveValue('')
+
+	await mic.click()
+	await expect(errorMessage).toBeVisible()
+	const draft = 'Keep this typed draft when retrying the microphone.'
+	await input.fill(draft)
+	const readDraft = () => page.evaluate(() => localStorage.getItem('herdweb:composer:v1:/:default'))
+	const stored = await readDraft()
+	expect(JSON.parse(stored ?? '')).toEqual({ version: 1, draft, pending: null })
+	await mic.click()
+	await expect.poll(() => failedConnections).toBe(3)
+	await expect(errorMessage).toBeVisible()
+	await expect(input).toHaveValue(draft)
+	expect(await readDraft()).toBe(stored)
 })
 
 test.describe('Mic tap-to-toggle capability degradation', () => {

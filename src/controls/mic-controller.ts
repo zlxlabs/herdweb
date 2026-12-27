@@ -17,7 +17,6 @@ export type MicState =
 	| 'stopping'
 	| 'waiting-final'
 	| 'preview'
-	| 'error'
 	| 'cancelled'
 
 export interface MicController {
@@ -37,7 +36,6 @@ interface MicControllerOptions {
 	readonly closeComposerOverlays?: () => void
 }
 
-const CONNECT_TIMEOUT_MS = 5_000
 const WAITING_FINAL_TIMEOUT_MS = 3_000
 const RESULT_DEADLINE_MS = 15_000
 const NON_PRINTING_FORMAT_OR_SEPARATOR = /[\p{Cf}\p{Zl}\p{Zp}]/u
@@ -46,6 +44,8 @@ const TRAILING_WHITESPACE = /\s$/u
 const ERROR_MESSAGES: Record<AsrErrorCode, string> = {
 	unsupported: 'Voice input is not supported in this browser.',
 	'permission-denied': 'Microphone permission was denied.',
+	'microphone-not-found': 'No microphone was found. Connect a microphone and try again.',
+	'microphone-unreadable': 'Could not access the microphone. Check if another app is using it.',
 	'audio-context': 'The audio capture context failed.',
 	'audio-interrupted': 'Audio input was interrupted.',
 	'unsupported-sample-rate': 'The microphone sample rate is unsupported.',
@@ -134,7 +134,6 @@ export function createMicController(options: MicControllerOptions): MicControlle
 	const buttonDisposers = new Map<HTMLButtonElement, () => void>()
 	let currentState: MicState = 'idle'
 	let generation = 0
-	let connectTimer: ReturnType<typeof setTimeout> | undefined
 	let finalTimer: ReturnType<typeof setTimeout> | undefined
 	let engineUnsubscribers: Array<() => void> = []
 	let appliedSeq = Number.NEGATIVE_INFINITY
@@ -154,7 +153,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 			throw new Error(`Invalid mic transition ${currentState} -> ${to} (${event})`)
 		}
 		currentState = to
-		preview.input.readOnly = to !== 'idle' && to !== 'preview' && to !== 'error'
+		preview.input.readOnly = to !== 'idle' && to !== 'preview'
 		for (const button of micButtons) {
 			button.dataset.micState = to
 			button.setAttribute('aria-pressed', to === 'recording' ? 'true' : 'false')
@@ -169,9 +168,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 	}
 
 	function clearTimers(): void {
-		if (connectTimer !== undefined) clearTimeout(connectTimer)
 		if (finalTimer !== undefined) clearTimeout(finalTimer)
-		connectTimer = undefined
 		finalTimer = undefined
 	}
 
@@ -202,11 +199,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		preview.close()
 		setComposerExpanded(false)
 		if (currentState !== 'idle') {
-			transition(
-				['preview', 'error', 'cancelled', 'permission-requesting', 'connecting'],
-				'idle',
-				'end',
-			)
+			transition(['preview'], 'idle', 'end')
 		}
 	}
 
@@ -377,19 +370,21 @@ export function createMicController(options: MicControllerOptions): MicControlle
 	}
 
 	function showError(code: AsrErrorCode, sessionGeneration: number): void {
-		if (disposed || sessionGeneration !== generation || currentState === 'idle') return
-		clearTimers()
-		const hadText = preview.getText().length > 0
+		if (disposed || sessionGeneration !== generation || !hasUnfinishedRecording(currentState))
+			return
+		const text = preview.getText()
+		pendingAction = undefined
+		generation++
+		cleanupSession()
+		if (text) preview.show(text)
+		else preview.discardPartial(text)
 		transition(
 			['permission-requesting', 'connecting', 'recording', 'stopping', 'waiting-final'],
-			'error',
+			text ? 'preview' : 'idle',
 			`error:${code}`,
 		)
 		preview.showMessage(errorMessage(code))
 		stopEngine()
-		generation++
-		cleanupSession()
-		if (hadText) transition(['error'], 'preview', 'error-preview')
 	}
 
 	function cancelSession(sessionGeneration: number, preservedDraft?: string): void {
@@ -397,15 +392,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		pendingAction = undefined
 		clearTimers()
 		transition(
-			[
-				'permission-requesting',
-				'connecting',
-				'recording',
-				'stopping',
-				'waiting-final',
-				'preview',
-				'error',
-			],
+			['permission-requesting', 'connecting', 'recording', 'stopping', 'waiting-final'],
 			'cancelled',
 			'cancel',
 		)
@@ -474,8 +461,6 @@ export function createMicController(options: MicControllerOptions): MicControlle
 
 	function stopRecording(sessionGeneration: number): void {
 		if (sessionGeneration !== generation || currentState !== 'recording') return
-		if (connectTimer !== undefined) clearTimeout(connectTimer)
-		connectTimer = undefined
 		transition(['recording'], 'stopping', 'tap')
 		transition(['stopping'], 'waiting-final', 'stop-requested')
 		preview.showMessage('Finishing…')
@@ -492,23 +477,22 @@ export function createMicController(options: MicControllerOptions): MicControlle
 	function bindEngine(sessionGeneration: number): void {
 		engineUnsubscribers = [
 			engine.onPartial((text) => {
-				if (disposed || sessionGeneration !== generation || currentState !== 'recording') return
+				if (disposed || sessionGeneration !== generation) return
+				if (currentState !== 'recording' && currentState !== 'waiting-final') return
 				preview.setPartial(joinDraft(baseDraft, text))
 			}),
 			engine.onFinal((text, sequence) => onFinal(text, sequence, sessionGeneration)),
-			engine.onError((code) => {
-				if (code === 'audio-interrupted') {
-					showError(code, sessionGeneration)
-					return
-				}
-				showError(code, sessionGeneration)
-			}),
+			engine.onError((code) => showError(code, sessionGeneration)),
 		]
 	}
 
 	async function startEngine(sessionGeneration: number): Promise<void> {
 		try {
-			await engine.start()
+			await engine.start(() => {
+				if (disposed || sessionGeneration !== generation) return
+				transition(['connecting'], 'permission-requesting', 'capture-starting')
+				preview.showMessage('Requesting microphone…')
+			})
 		} catch (error: unknown) {
 			const code: AsrErrorCode =
 				error instanceof Error && error.name === 'NotAllowedError'
@@ -517,24 +501,9 @@ export function createMicController(options: MicControllerOptions): MicControlle
 			showError(code, sessionGeneration)
 			return
 		}
-		if (disposed || sessionGeneration !== generation || currentState !== 'connecting') return
-		if (connectTimer !== undefined) clearTimeout(connectTimer)
-		connectTimer = undefined
-		transition(['connecting'], 'recording', 'engine-started')
+		if (disposed || sessionGeneration !== generation) return
+		transition(['connecting', 'permission-requesting'], 'recording', 'engine-started')
 		preview.showMessage('Listening…')
-	}
-
-	function beginConnecting(sessionGeneration: number): void {
-		if (disposed || sessionGeneration !== generation || currentState !== 'permission-requesting')
-			return
-		transition(['permission-requesting'], 'connecting', 'tap-start')
-		preview.showMessage('Connecting to voice service…')
-		connectTimer = setTimeout(
-			() => showError('connection-failed', sessionGeneration),
-			CONNECT_TIMEOUT_MS,
-		)
-		bindEngine(sessionGeneration)
-		void startEngine(sessionGeneration)
 	}
 
 	function startSession(): void {
@@ -544,10 +513,11 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		pendingAction = undefined
 		appliedSeq = Number.NEGATIVE_INFINITY
 		baseDraft = preview.getText()
-		transition(['idle'], 'permission-requesting', 'tap-start')
-		preview.showMessage('Requesting microphone…')
+		transition(['idle'], 'connecting', 'tap-start')
+		preview.showMessage('Connecting to voice service…')
 		haptic()
-		beginConnecting(sessionGeneration)
+		bindEngine(sessionGeneration)
+		void startEngine(sessionGeneration)
 	}
 
 	function openComposer(): void {
@@ -580,10 +550,6 @@ export function createMicController(options: MicControllerOptions): MicControlle
 		} else if (currentState === 'permission-requesting' || currentState === 'connecting') {
 			toggled = true
 			cancelSession(sessionGeneration)
-		} else if (currentState === 'error') {
-			toggled = true
-			cancelSession(sessionGeneration)
-			startSession()
 		} else if (currentState === 'preview') {
 			toggled = true
 			transition(['preview'], 'idle', 'preview-rerecord')
@@ -672,7 +638,7 @@ export function createMicController(options: MicControllerOptions): MicControlle
 			cancelSession(generation)
 			return
 		}
-		if (currentState !== 'preview' && currentState !== 'error' && currentState !== 'idle') return
+		if (currentState !== 'preview' && currentState !== 'idle') return
 		if (pendingSubmission) {
 			const confirmed = window.confirm(
 				'Clear this draft and abandon the pending submission? This only removes it from this device.',

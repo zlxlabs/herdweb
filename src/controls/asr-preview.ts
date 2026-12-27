@@ -370,12 +370,12 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 
 	function discardPartial(text: string): void {
 		clearPartial()
+		setSubmissionStatus(null, '')
 		renderText(text)
 	}
 
 	function renderText(text: string): void {
 		input.value = text
-		setSubmissionStatus(null, '')
 		setOpen(true)
 		resizeInput()
 	}
@@ -534,7 +534,7 @@ export function createAsrPreview(options: { readonly defaultTargetId: string }):
 		message,
 		isOpen: () => open,
 		isVisible: () => open,
-		getText: () => input.value,
+		getText: () => pendingPartial ?? input.value,
 		open: openComposer,
 		close: closeComposer,
 		show,

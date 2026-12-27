@@ -1,6 +1,7 @@
 /**
  * Engine error conditions: unsupported means capability detection failed;
- * permission-denied comes from getUserMedia; audio-context/worklet/sample-rate
+ * permission-denied/microphone-not-found/microphone-unreadable come from getUserMedia;
+ * audio-context/worklet/sample-rate
  * identify capture setup failures; connection/socket/provider/protocol/network
  * codes identify provider transport or wire failures. `audio-interrupted` is
  * reserved for a non-user-initiated microphone interruption and is never emitted by a normal stop.
@@ -8,6 +9,8 @@
 export type AsrErrorCode =
 	| 'unsupported'
 	| 'permission-denied'
+	| 'microphone-not-found'
+	| 'microphone-unreadable'
 	| 'audio-context'
 	| 'audio-interrupted'
 	| 'unsupported-sample-rate'
@@ -30,7 +33,8 @@ export type AsrUnsubscribe = () => void
  * Providers report permission/provider/protocol failures through onError.
  */
 export interface AsrEngine {
-	start(): Promise<void>
+	/** Notify the UI when the transport is ready and microphone setup is about to start. */
+	start(onCaptureStarting?: () => void): Promise<void>
 	stop(): Promise<void>
 	isSupported(): boolean
 	onPartial(handler: AsrTextHandler): AsrUnsubscribe
