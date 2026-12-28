@@ -690,6 +690,27 @@ export async function serve(
 	const { injectWebSocket, upgradeWebSocket, wss } = createNodeWebSocket({ app })
 	wss.options.maxPayload = MAX_CLIENT_MESSAGE_BYTES
 
+	// node-ws invokes these callbacks synchronously and ignores returned promises.
+	function guardWsHandler<E extends Event>(
+		marker: 'WS-OPEN-HANDLER-ERROR' | 'WS-MESSAGE-HANDLER-ERROR',
+		handler: (event: E, ws: WSContext<WebSocket>) => Promise<void>,
+	): (event: E, ws: WSContext<WebSocket>) => void {
+		return (event, ws) => {
+			void handler(event, ws).catch((error: unknown) => {
+				const raw = ws.raw
+				console.error(
+					`herdweb: ${marker}`,
+					JSON.stringify({
+						event: event.type,
+						connectionId: raw ? connections.get(raw)?.id : undefined,
+						error: error instanceof Error ? error.message : String(error),
+					}),
+				)
+				if (raw && raw.readyState < 2) raw.close(1011, 'internal server error')
+			})
+		}
+	}
+
 	const websocketRoutes = routeVariants(basePath, '/ws')
 	for (const route of websocketRoutes) {
 		app.use(route, async (c, next) => {
@@ -703,7 +724,7 @@ export async function serve(
 		app.get(
 			route,
 			upgradeWebSocket(() => ({
-				async onOpen(_event: Event, ws: WSContext<WebSocket>) {
+				onOpen: guardWsHandler('WS-OPEN-HANDLER-ERROR', async (_event: Event, ws) => {
 					const raw = ws.raw
 					if (!raw) return
 					const lease = lifecycle.tryAcquire()
@@ -724,9 +745,9 @@ export async function serve(
 					} finally {
 						lease.release()
 					}
-				},
+				}),
 				// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: attach handshake owns the socket
-				async onMessage(event: MessageEvent, ws: WSContext<WebSocket>) {
+				onMessage: guardWsHandler('WS-MESSAGE-HANDLER-ERROR', async (event: MessageEvent, ws) => {
 					const raw = ws.raw
 					if (!raw) return
 					const lease = lifecycle.tryAcquire()
@@ -734,13 +755,12 @@ export async function serve(
 						raw.close(1012, 'server shutting down')
 						return
 					}
-					const connection = connections.get(raw)
-					if (!connection) {
-						raw.close(1008, 'connection not registered')
-						lease.release()
-						return
-					}
 					try {
+						const connection = connections.get(raw)
+						if (!connection) {
+							raw.close(1008, 'connection not registered')
+							return
+						}
 						if (typeof event.data !== 'string') {
 							closeForProtocolViolation(raw, 'text websocket messages only')
 							return
@@ -906,7 +926,7 @@ export async function serve(
 					} finally {
 						lease.release()
 					}
-				},
+				}),
 				onClose(_event: CloseEvent, ws: WSContext<WebSocket>) {
 					const raw = ws.raw
 					if (!raw) return
@@ -1021,11 +1041,6 @@ export async function serve(
 	await waitForServerListening(server, port, host)
 	caffeinateProc = noSleep ? spawnCaffeinate(process.pid) : null
 
-	console.log(`herdweb: serving on http://${isLoopbackHost(host) ? 'localhost' : host}:${port}`)
-	if (!isLoopbackHost(host)) {
-		console.warn(`herdweb: warning: --host ${host} exposes terminal control beyond localhost`)
-	}
-
 	const cleanup = async (): Promise<void> => {
 		console.log('\nherdweb: shutting down...')
 		lifecycle.close()
@@ -1067,6 +1082,11 @@ export async function serve(
 	process.on('SIGINT', onSignal)
 	process.on('SIGTERM', onSignal)
 	try {
+		// The readiness line also promises that a graceful shutdown is armed.
+		console.log(`herdweb: serving on http://${isLoopbackHost(host) ? 'localhost' : host}:${port}`)
+		if (!isLoopbackHost(host)) {
+			console.warn(`herdweb: warning: --host ${host} exposes terminal control beyond localhost`)
+		}
 		await shutdownFinished
 	} finally {
 		process.off('SIGINT', onSignal)

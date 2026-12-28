@@ -8,11 +8,12 @@
  * lifecycle test. Spawning `tsx cli.ts serve` per test paid a full cold TypeScript
  * compile (~12s) inside every spec's 30s budget (#267).
  */
+import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawnProcess } from '../../src/util/node-compat'
+import type { Readable } from 'node:stream'
 
 const repoRoot = join(import.meta.dirname, '../..')
 /**
@@ -52,123 +53,48 @@ export async function reservePort(): Promise<number> {
 	return address.port
 }
 
-type ServeProc = ReturnType<typeof spawnProcess>
-
 function captureRecentLines(
-	stream: ServeProc['stdout'] | ServeProc['stderr'] | undefined,
+	stream: Readable,
 	onLine?: (line: string) => void,
 	maxLines = 20,
 ): { getLines: () => string[]; dispose: () => void } {
-	if (!stream) return { getLines: () => [], dispose: () => {} }
 	const lines: string[] = []
 	let rest = ''
-	let disposed = false
 	const onData = (chunk: string): void => {
 		const parts = (rest + chunk).split('\n')
 		rest = parts.pop() ?? ''
 		lines.push(...parts)
 		if (lines.length > maxLines) lines.splice(0, lines.length - maxLines)
-		if (!onLine) return
-		for (const line of parts) {
-			if (disposed) return
-			onLine(line)
-		}
-		if (!disposed && rest) onLine(rest)
+		for (const line of parts) onLine?.(line)
 	}
 	stream.setEncoding('utf8')
 	stream.on('data', onData)
 	return {
 		getLines: () => (rest ? [...lines, rest].slice(-maxLines) : [...lines]),
-		dispose: () => {
-			disposed = true
-			stream.off('data', onData)
-		},
+		dispose: () => stream.off('data', onData),
 	}
 }
 
-/** `proc` present: wait for `herdweb: serving on `. One-arg calls (proxy.spec.ts) poll HTTP. */
-export async function waitForHttp(
-	url: string,
-	proc?: ServeProc,
-	hangGuardMs = HANG_GUARD_MS,
-): Promise<void> {
-	if (!proc) {
-		const deadline = Date.now() + hangGuardMs
-		while (Date.now() < deadline) {
-			try {
-				const response = await fetch(url)
-				if (response.ok) return
-			} catch {
-				// proxy not ready yet
-			}
-			await new Promise((resolve) => setTimeout(resolve, 100))
+/** The proxy spec polls HTTP because the proxy has no serve readiness line. */
+export async function waitForHttp(url: string): Promise<void> {
+	const deadline = Date.now() + HANG_GUARD_MS
+	while (Date.now() < deadline) {
+		try {
+			const response = await fetch(url)
+			if (response.ok) return
+		} catch {
+			// proxy not ready yet
 		}
-		throw new Error(`timed out waiting for ${url} (HTTP never became ready after ${hangGuardMs}ms)`)
+		await new Promise((resolve) => setTimeout(resolve, 100))
 	}
-
-	return new Promise<void>((resolve, reject) => {
-		let settled = false
-		let timer: ReturnType<typeof setTimeout> | undefined
-		const disposers: Array<() => void> = []
-
-		const settle = (fn: () => void): void => {
-			if (settled) return
-			settled = true
-			if (timer !== undefined) {
-				clearTimeout(timer)
-				timer = undefined
-			}
-			while (disposers.length > 0) disposers.pop()?.()
-			fn()
-		}
-
-		const stdout = captureRecentLines(proc.stdout, (line) => {
-			if (line.startsWith(READY_LINE_PREFIX)) settle(resolve)
-		})
-		disposers.push(stdout.dispose)
-		if (settled) {
-			stdout.dispose()
-			return
-		}
-		const stderr = captureRecentLines(proc.stderr)
-		disposers.push(stderr.dispose)
-
-		const failWithExit = (code: number): void => {
-			if (settled) return
-			const stderrOutput =
-				stderr.getLines().length > 0 ? stderr.getLines().join('\n') : '<no stderr>'
-			settle(() =>
-				reject(
-					new Error(
-						`timed out waiting for ${url} (process exit code ${code})\nstderr:\n${stderrOutput}`,
-					),
-				),
-			)
-		}
-
-		proc.exited.then(failWithExit, () => failWithExit(1))
-
-		timer = setTimeout(() => {
-			if (settled) return
-			const stdoutOutput =
-				stdout.getLines().length > 0 ? stdout.getLines().join('\n') : '<no stdout>'
-			const stderrOutput =
-				stderr.getLines().length > 0 ? stderr.getLines().join('\n') : '<no stderr>'
-			settle(() =>
-				reject(
-					new Error(
-						`timed out waiting for ${url}: readiness line not found (process still running after ${hangGuardMs}ms)\nstdout:\n${stdoutOutput}\nstderr:\n${stderrOutput}`,
-					),
-				),
-			)
-		}, hangGuardMs)
-	})
+	throw new Error(`timed out waiting for ${url} (HTTP never became ready after ${HANG_GUARD_MS}ms)`)
 }
 
 interface IsolatedServe {
 	port: number
 	url: string
-	exited: Promise<number | null>
+	/** Rejects promptly on unexpected exit, including after readiness. */
+	exited: Promise<number>
 	/** Isolated HOME passed to the serve process (state lives under here). */
 	home: string
 	/**
@@ -203,69 +129,104 @@ export async function startIsolatedServe(
 		)
 	}
 
+	if (killWithParent && (!detached || process.platform === 'win32')) {
+		throw new Error('isolated serve killWithParent requires a detached POSIX process')
+	}
+
 	const port = await reservePort()
 	const home = mkdtempSync(join(tmpdir(), 'herdweb-playwright-home-'))
 	const serveTmp = isolateTmpDir ? mkdtempSync(join(tmpdir(), 'herdweb-playwright-tmp-')) : null
-
-	const proc = spawnProcess(
-		[
-			process.execPath,
-			// tsx keeps `--config <path>.ts` resolution identical to the old `tsx cli.ts` spawn.
-			'--import',
-			'tsx',
-			PREBUILT_SERVE_ENTRY,
-			'serve',
-			...(configPath ? ['--config', configPath] : []),
-			'--port',
-			String(port),
-			...(basePath ? ['--base-path', basePath] : []),
-			// Explicit-target configs reject a trailing command; pass [] to omit it.
-			...(command.length > 0 ? ['--', ...command] : []),
-		],
+	const args = [
+		// tsx keeps `--config <path>.ts` resolution identical to the old `tsx cli.ts` spawn.
+		'--import',
+		'tsx',
+		PREBUILT_SERVE_ENTRY,
+		'serve',
+		...(configPath ? ['--config', configPath] : []),
+		'--port',
+		String(port),
+		...(basePath ? ['--base-path', basePath] : []),
+		// Explicit-target configs reject a trailing command; pass [] to omit it.
+		...(command.length > 0 ? ['--', ...command] : []),
+	]
+	// The parent-death watchdog must not inherit either capture pipe: keeping one
+	// open after the server crashes delays Node's `close` and loses the diagnosis.
+	const watchdog =
+		'exec 3<&0; pgid=$$; (cat <&3; kill -TERM -"$pgid") >/dev/null 2>&1 & exec "$@" </dev/null 3<&-'
+	const proc = spawn(
+		killWithParent ? 'sh' : process.execPath,
+		killWithParent ? ['-c', watchdog, 'herdweb-parent-watchdog', process.execPath, ...args] : args,
 		{
 			cwd: repoRoot,
 			env: { ...process.env, HOME: home, ...(serveTmp ? { TMPDIR: serveTmp } : {}) },
-			stdin: 'ignore',
-			stdout: 'pipe',
-			stderr: 'pipe',
+			stdio: ['pipe', 'pipe', 'pipe'],
 			detached,
-			killWithParent,
 		},
 	)
-	let exited = false
-	void proc.exited.then(() => {
-		exited = true
+	if (!killWithParent) proc.stdin.end()
+	const url = `http://127.0.0.1:${port}${basePath ?? ''}`
+	const stderr = captureRecentLines(proc.stderr)
+	let closing = false
+	const exited = new Promise<number>((resolve, reject) => {
+		proc.once('error', reject)
+		proc.once('close', (code, signal) => {
+			stderr.dispose()
+			if (closing && code === 0) {
+				resolve(code)
+				return
+			}
+			reject(
+				new Error(
+					`isolated serve ${url}: process exit code ${code}${signal ? ` (${signal})` : ''}\nstderr:\n${stderr.getLines().join('\n') || '<no stderr>'}`,
+				),
+			)
+		})
 	})
 
-	const cleanup = (): void => {
-		rmSync(home, { recursive: true, force: true })
-		if (serveTmp) rmSync(serveTmp, { recursive: true, force: true })
-	}
-
-	const url = `http://127.0.0.1:${port}${basePath ?? ''}`
-	try {
-		await waitForHttp(url, proc)
-	} catch (error) {
-		if (!exited) {
-			proc.kill('SIGINT')
-			await proc.exited
-		}
-		cleanup()
-		throw error
-	}
-
-	return {
-		port,
-		url,
-		exited: proc.exited,
-		home,
-		tmpDir: serveTmp,
-		async close(): Promise<void> {
-			if (!exited) {
-				proc.kill('SIGINT')
-				await proc.exited
+	const close = async (): Promise<void> => {
+		const shouldSignal =
+			!closing && proc.exitCode === null && proc.signalCode === null && proc.pid !== undefined
+		if (shouldSignal) closing = true
+		try {
+			if (shouldSignal && proc.pid !== undefined) {
+				if (detached && process.platform !== 'win32') process.kill(-proc.pid, 'SIGTERM')
+				else proc.kill('SIGTERM')
 			}
-			cleanup()
-		},
+			await exited
+		} finally {
+			rmSync(home, { recursive: true, force: true })
+			if (serveTmp) rmSync(serveTmp, { recursive: true, force: true })
+		}
 	}
+
+	let ready!: () => void
+	const readiness = new Promise<void>((resolve) => {
+		ready = resolve
+	})
+	const stdout = captureRecentLines(proc.stdout, (line) => {
+		if (line.startsWith(READY_LINE_PREFIX)) ready()
+	})
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			reject(
+				new Error(
+					`timed out waiting for ${url}: readiness line not found after ${HANG_GUARD_MS}ms\nstdout:\n${stdout.getLines().join('\n') || '<no stdout>'}\nstderr:\n${stderr.getLines().join('\n') || '<no stderr>'}`,
+				),
+			)
+		}, HANG_GUARD_MS)
+	})
+	try {
+		await Promise.race([readiness, exited, timeout])
+	} catch (error) {
+		// Preserve the startup diagnosis rather than replacing it with a teardown error.
+		await close().catch(() => undefined)
+		throw error
+	} finally {
+		clearTimeout(timer)
+		stdout.dispose()
+		proc.stdout.resume()
+	}
+
+	return { port, url, exited, home, tmpDir: serveTmp, close }
 }
